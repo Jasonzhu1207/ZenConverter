@@ -2,7 +2,8 @@ version: 1
 policy:
   unsupported_behavior: "Show explicitly. Do not imply full support."
   local_processing: "Required unless a future feature is clearly marked online."
-  audio_metadata_guarantee: "MP3, Opus, and FLAC targets verify common music fields, one validated JPEG/PNG primary cover, and ordinary embedded lyrics in the native output container. MP3 lyrics are repaired as ID3 USLT; Opus and FLAC may use one metadata-only -c:a copy remux. Required metadata verification failure fails the task. M4A, WAV, WMA, multiple covers, private tags, external LRC, and timed lyrics remain outside this guarantee."
+  custom_ffmpeg: "Experimental local commands on individual FFmpeg audio/video tasks. The following verified targets describe the default options. Edited commands control their own maps, metadata, codecs, container and local outputs. Availability depends on the arm64 FFmpegKitNext build. See docs/testing-ffmpeg-parameters.md."
+  audio_metadata_guarantee: "With default options, MP3, Opus, and FLAC targets verify common music fields, one validated JPEG/PNG primary cover, and ordinary embedded lyrics in the native output container. MP3 lyrics are repaired as ID3 USLT; Opus and FLAC may use one metadata-only -c:a copy remux. Required metadata verification failure fails the task. M4A, WAV, WMA, multiple covers, private tags, external LRC, and timed lyrics remain outside this guarantee."
 
 groups:
   media:

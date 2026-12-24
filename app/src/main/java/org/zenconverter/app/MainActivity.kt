@@ -88,6 +88,7 @@ import org.zenconverter.app.ui.OutputLocationMode
 import org.zenconverter.app.ui.PdfMergeGroup
 import org.zenconverter.app.ui.PdfMergeType
 import org.zenconverter.app.ui.QueuedFile
+import org.zenconverter.app.ui.messageText
 import org.zenconverter.app.ui.TaskProgress
 import org.zenconverter.app.ui.TaskProgressStatus
 import org.zenconverter.app.ui.TargetFormat
@@ -729,7 +730,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        firstQueuedTrimValidationMessage()?.let { message ->
+        firstQueuedMediaValidationMessage()?.let { message ->
             ConversionTaskStore.showMessage(message)
             return
         }
@@ -914,25 +915,39 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateQueuedFile(nextFile: QueuedFile) {
-        val index = queuedFiles.indexOfFirst { it.id == nextFile.id }
-        if (index >= 0) {
-            queuedFiles[index] = nextFile
-            sanitizePdfMergeGroups()
-        }
+        updateQueuedFiles(listOf(nextFile))
     }
 
     private fun updateQueuedFiles(nextFiles: List<QueuedFile>) {
-        nextFiles.forEach { nextFile ->
-            val index = queuedFiles.indexOfFirst { it.id == nextFile.id }
-            if (index >= 0) {
-                queuedFiles[index] = nextFile
+        nextFiles.forEach { next ->
+            val index = queuedFiles.indexOfFirst { it.id == next.id }
+            if (index < 0) return@forEach
+            val previous = queuedFiles[index]
+            if (previous.sourceCategory == FileCategory.Video || previous.sourceCategory == FileCategory.Audio) {
+                val before = previous.customDraft?.takeIf { it.modified }
+                val after = next.customDraft?.takeIf { it.modified }
+                if (previous.targetFormat != next.targetFormat || previous.category != next.category ||
+                    previous.videoOptions != next.videoOptions || previous.audioOptions != next.audioOptions ||
+                    previous.parameterFiles != next.parameterFiles || before?.text != after?.text ||
+                    before?.parameters?.outputs != after?.parameters?.outputs
+                ) {
+                    ConversionTaskStore.discardPreviousResult(next.id)
+                }
             }
+            queuedFiles[index] = next
         }
         sanitizePdfMergeGroups()
     }
 
-    private fun firstQueuedTrimValidationMessage(): LocalizedText? {
+    private fun firstQueuedMediaValidationMessage(): LocalizedText? {
         return queuedFiles.firstNotNullOfOrNull { file ->
+            file.customDraft?.error?.let { issue ->
+                return@firstNotNullOfOrNull localizedText(R.string.format_label_value, file.displayName, issue.messageText())
+            }
+            if (file.customDraft?.modified == true) {
+                val missing = file.customDraft?.parameters?.extraInputs?.firstOrNull { it !in file.parameterFiles }
+                return@firstNotNullOfOrNull missing?.let { localizedText(R.string.params_pick_extra, it) }
+            }
             trimValidationMessageFor(file.trimRangeForCurrentTarget(), file.inputInfo?.durationMs)
         }
     }
@@ -1007,6 +1022,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun removeQueuedFile(fileId: String) {
+        ConversionTaskStore.discardPreviousResult(fileId)
         queuedFiles.removeAll { it.id == fileId }
         sanitizePdfMergeGroups()
         sanitizeVideoMergeGroups()
@@ -1125,7 +1141,7 @@ class MainActivity : AppCompatActivity() {
         if (index < 0) return
         val group = videoMergeGroups[index]
         val file = queuedFiles.firstOrNull { it.id == fileId } ?: return
-        if (file.category != FileCategory.Video || fileId in groupedVideoMergeFileIds()) return
+        if (file.category != FileCategory.Video || file.customDraft != null || fileId in groupedVideoMergeFileIds()) return
         videoMergeGroups[index] = group.copy(
             memberFileIds = (group.memberFileIds + fileId).distinct().orderedByQueue()
         )
@@ -1155,7 +1171,7 @@ class MainActivity : AppCompatActivity() {
                 .orderedByQueue()
                 .filter { fileId ->
                     fileId !in usedIds &&
-                        queuedFiles.firstOrNull { it.id == fileId }?.category == FileCategory.Video
+                        queuedFiles.any { it.id == fileId && it.category == FileCategory.Video && it.customDraft == null }
                 }
             if (memberIds.size >= 2) {
                 sanitizedGroups += group.copy(memberFileIds = memberIds)
@@ -1169,7 +1185,7 @@ class MainActivity : AppCompatActivity() {
     private fun mergeableVideoFiles(): List<QueuedFile> {
         val groupedIds = groupedVideoMergeFileIds()
         return queuedFiles.filter { file ->
-            file.id !in groupedIds && file.category == FileCategory.Video
+            file.id !in groupedIds && file.category == FileCategory.Video && file.customDraft == null
         }
     }
 
@@ -2297,17 +2313,26 @@ private fun QueuedFile.toSelectedDocument(): SelectedDocument {
 private fun QueuedFile.toConversionTaskInput(
     outputDestination: OutputDestination
 ): ConversionTaskInput {
+    // The untouched preset retains the normal metadata/cover verification pipeline.
+    // Once edited, the command alone controls maps, tags, trim and encoding.
+    val custom = customDraft?.takeIf { it.modified }?.let { requireNotNull(it.parameters) }
+    val effectiveCategory = when {
+        custom == null -> category.toConversionCategory()
+        custom.output.isAudio -> ConversionMediaCategory.Audio
+        else -> ConversionMediaCategory.Video
+    }
     return ConversionTaskInput(
         fileId = id,
         inputUri = uri,
-        inputUris = inputUris,
+        inputUris = custom?.inputSources(uri, parameterFiles) ?: inputUris,
         displayName = displayName,
         mimeType = mimeType,
-        category = category.toConversionCategory(),
-        targetFormat = targetFormat,
+        category = effectiveCategory,
+        targetFormat = custom?.target?.key ?: targetFormat,
         outputDestination = outputDestination,
-        videoOptions = videoOptions,
-        audioOptions = audioOptions,
+        videoOptions = if (custom == null) videoOptions else VideoExportOptions(),
+        audioOptions = if (custom == null) audioOptions else AudioExportOptions(),
+        customParameters = custom,
         imageOptions = imageOptions,
         pdfOptions = pdfOptions,
         markdownOptions = markdownOptions,
@@ -2583,7 +2608,7 @@ private fun ConversionTaskState.toUiProgress(): TaskProgress {
             ConversionTaskStatus.Failed -> TaskProgressStatus.Failed
         },
         progress = progress,
-        message = message,
+        message = diagnostic?.let { LocalizedText.Diagnostic(message, it) } ?: message,
         outputUri = outputUri,
         outputUris = outputUris,
         outputDirectoryUri = outputDirectoryUri,

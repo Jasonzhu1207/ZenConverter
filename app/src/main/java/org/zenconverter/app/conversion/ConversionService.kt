@@ -54,10 +54,13 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
+import android.webkit.MimeTypeMap
 import androidx.annotation.RequiresApi
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegKitConfig
 import com.arthenica.ffmpegkit.FFmpegSession
+import com.arthenica.ffmpegkit.Level
+import com.arthenica.ffmpegkit.LogRedirectionStrategy
 import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
 import kotlinx.coroutines.CancellationException
@@ -4001,19 +4004,32 @@ class ConversionService : Service() {
         input: ConversionTaskInput,
         tempFile: File
     ) {
+        val files = input.customParameters?.outputs?.mapIndexed { index, output ->
+            if (index == 0) tempFile else File(tempFile.parentFile, "${input.fileId}_out${index}.${output.extension}")
+        } ?: listOf(tempFile)
         serviceScope.launch {
             runCatching {
-                runFfmpegCompatibilityExport(input, tempFile)
+                runFfmpegCompatibilityExport(input, files)
             }.onSuccess { result ->
                 activeFfmpegSession = null
                 if (ConversionTaskStore.isCancelled() || result.cancelled) {
-                    tempFile.delete()
+                    files.forEach { it.delete() }
                     result.segmentTempFiles.forEach { it.delete() }
                     cancelRun()
                     return@onSuccess
                 }
                 if (result.success) {
-                    if (result.segmentTempFiles.isNotEmpty()) {
+                    if (input.customParameters?.reportOnly == true) {
+                        activeTempFile = null
+                        ConversionTaskStore.markCompleted(
+                            index = taskIndex,
+                            noticeMessage = result.diagnostic?.let { LocalizedText.ExternalDetail(it) }
+                        )
+                        taskIndex += 1
+                        processNextTask()
+                    } else if (files.size > 1) {
+                        saveCompletedExportFiles(input, files, requireNotNull(outputProfileFor(input)))
+                    } else if (result.segmentTempFiles.isNotEmpty()) {
                         tempFile.delete()
                         val outputProfile = outputProfileFor(input) ?: throw LocalizedFailure(localizedText(R.string.message_unsupported_output_format))
                         saveCompletedExportFilesInFolder(
@@ -4040,13 +4056,13 @@ class ConversionService : Service() {
                             "target=${input.targetFormat} displayName=${input.displayName} " +
                             "message=${result.message} outputTail=${result.outputTail.orEmpty()}"
                     )
-                    tempFile.delete()
+                    files.forEach { it.delete() }
                     result.segmentTempFiles.forEach { it.delete() }
-                    failCurrentTask(result.message ?: compatibilityFailureMessageFor(input))
+                    failCurrentTask(result.message ?: compatibilityFailureMessageFor(input), result.diagnostic)
                 }
             }.onFailure { exception ->
                 activeFfmpegSession = null
-                tempFile.delete()
+                files.forEach { it.delete() }
                 if (exception is CancellationException) {
                     return@onFailure
                 }
@@ -4058,7 +4074,7 @@ class ConversionService : Service() {
 
     private suspend fun runFfmpegCompatibilityExport(
         input: ConversionTaskInput,
-        tempFile: File
+        files: List<File>
     ): FfmpegRunResult = withContext(Dispatchers.IO) {
         val ffmpegLoadFailure = ensureFfmpegKitReady()
         if (ffmpegLoadFailure != null) {
@@ -4069,6 +4085,8 @@ class ConversionService : Service() {
             )
         }
 
+        input.customParameters?.let { return@withContext runCustomFfmpeg(input, it, files) }
+        val tempFile = files.single()
         ffmpegMissingEncoderMessageFor(input)?.let { message ->
             return@withContext FfmpegRunResult(
                 success = false,
@@ -4372,6 +4390,52 @@ class ConversionService : Service() {
         }
     }
 
+    /** No preset probing, automatic mappings, or post-export tag repair for edited commands. */
+    private suspend fun runCustomFfmpeg(
+        input: ConversionTaskInput,
+        command: FfmpegParameters,
+        files: List<File>
+    ): FfmpegRunResult {
+        val sources = mutableListOf<FfmpegInputSource>()
+        try {
+            // A probe can consume a one-shot SAF handle. Open the conversion handles
+            // only after probing, and skip the extra probe when timing is optional.
+            val sourceDuration = if (command.inputCount == 0) null else input.inputInfo?.durationMs
+                ?: readDurationMs(input.inputUri)
+                ?: if (command.reversesVideo) {
+                    openFfmpegInputSource(input.inputUri)?.use { readFfmpegDurationMs(it.path) }
+                } else null
+            for (uri in input.inputUris) {
+                sources += openFfmpegInputSource(uri) ?: return FfmpegRunResult(
+                    success = false, cancelled = false,
+                    message = localizedText(R.string.text_task_message_compatibility_engine_could_not_open_saf_input)
+                )
+            }
+            if (command.reversesVideo) {
+                ffmpegUnsafeVideoReverseMessageFor(input, command.inputDurationMs(sourceDuration))?.let {
+                    return FfmpegRunResult(success = false, cancelled = false, message = it)
+                }
+            }
+            if (ConversionTaskStore.isCancelled()) return FfmpegRunResult(success = false, cancelled = true)
+            val paths = sources.map { it.path }
+            val destinations = files.map { it.absolutePath }
+            val result = executeFfmpeg(
+                input, command.bind(paths, destinations), command.progressDurationMs(sourceDuration),
+                mutableListOf(), sources.firstOrNull()?.label ?: "lavfi"
+            )
+            if (!result.success || command.reportOnly) {
+                val detail = destinations.fold(result.diagnostic) { text, path -> text?.replace(path, OUTPUT_TOKEN) }
+                return result.copy(diagnostic = paths.fold(detail) { text, path -> text?.replace(path, INPUT_TOKEN) })
+            }
+            if (files.any { !it.isFile || it.length() == 0L }) {
+                return FfmpegRunResult(false, false, localizedText(R.string.params_error_no_output))
+            }
+            return result
+        } finally {
+            sources.forEach { it.close() }
+        }
+    }
+
     private suspend fun runFfmpegVideoInterpolationExport(
         input: ConversionTaskInput,
         tempFile: File,
@@ -4547,7 +4611,7 @@ class ConversionService : Service() {
                 "-framerate", String.format(Locale.US, "%.3f", targetFps),
                 "-i", framePatternOut
             )
-            val videoProfile = ffmpegVideoProfileFor(input)
+            val videoProfile = ffmpegVideoProfileFor(TargetId.fromKey(input.targetFormat), input.videoOptions)
             val isWebm = videoProfile?.format == "webm"
             if (tempAudioFile.exists() && tempAudioFile.length() > 0) {
                 val audioCodec = if (isWebm) FFMPEG_OPUS_ENCODER else FFMPEG_AAC_ENCODER
@@ -4606,7 +4670,7 @@ class ConversionService : Service() {
             )
         }
 
-        val videoProfile = ffmpegVideoProfileFor(input)
+        val videoProfile = ffmpegVideoProfileFor(TargetId.fromKey(input.targetFormat), input.videoOptions)
             ?: return FfmpegRunResult(
                 success = false,
                 cancelled = false,
@@ -5766,83 +5830,25 @@ class ConversionService : Service() {
         trimWindow: FfmpegTrimWindow,
         audioMetadata: AudioMetadataCodec.AudioMetadataSnapshot? = null
     ): List<String> {
-        return when (input.category) {
-            ConversionMediaCategory.Video -> ffmpegVideoArgumentsFor(
-                input,
-                inputPath,
-                outputFile,
-                durationMs,
-                trimWindow
-            )
-            ConversionMediaCategory.Audio -> buildList {
-                val audioProfile = ffmpegAudioProfileFor(input)
-                    ?: throw LocalizedFailure(localizedText(R.string.message_unsupported_audio_target_1_s, input.targetFormat))
-                add("-hide_banner")
-                add("-nostdin")
-                add("-loglevel")
-                add("error")
-                add("-y")
-                addFfmpegTrimInputOptions(trimWindow)
-                add("-i")
-                add(inputPath)
-                add("-map")
-                add("0:a:0")
-                if (audioProfile.supportsAttachedPicture) {
-                    // Audio containers that define an attached-picture metadata
-                    // representation (ID3 APIC, MP4 covr, FLAC picture blocks,
-                    // or another supported native picture item) expose the
-                    // cover as a video stream with the attached_pic
-                    // disposition. Map only that disposition so a video
-                    // selected in the Audio lane never drags its real video
-                    // track into the output. Ogg Opus uses the separate
-                    // METADATA_BLOCK_PICTURE path below.
-                    add("-map")
-                    add(audioMetadata?.pictureStreamIndex?.let { "0:$it" } ?: "0:v:disp:attached_pic?")
-                    add("-c:v")
-                    add("copy")
-                } else {
-                    add("-vn")
-                }
-                add("-sn")
-                add("-dn")
-                add("-map_metadata")
-                add("0")
-                // Global tags carry the common artist/title/album/lyrics
-                // fields. Keep stream-level tags (for example a language or
-                // track title) attached to the one audio stream as well.
-                add("-map_metadata:s:a:0")
-                add("0:s:a:0")
-                add("-map_chapters")
-                add(if (trimWindow.isTrimmed) "-1" else "0")
-                audioMetadata?.let { snapshot ->
-                    addAudioMetadataArguments(this, snapshot, includePicture = false)
-                }
-                add("-c:a")
-                add(audioProfile.codec)
-                addFfmpegAudioOptions(input.audioOptions, audioProfile, durationMs)
-                if (audioProfile.codec == FFMPEG_FLAC_ENCODER) {
-                    audioMetadata?.flacStreamInfo?.let { info ->
-                        add("-bits_per_raw_sample")
-                        add(AudioMetadataCodec.flacBitDepth(info).toString())
-                    }
-                }
-                if (audioProfile.useFastStart) {
-                    add("-movflags")
-                    add("+faststart")
-                }
-                add("-f")
-                add(audioProfile.format)
-                add(outputFile.absolutePath)
-            }
-            ConversionMediaCategory.Image -> throw LocalizedFailure(localizedText(R.string.ui_failed))
-            ConversionMediaCategory.Pdf -> throw LocalizedFailure(localizedText(R.string.message_compatibility_engine_is_not_connected_for_pdfs))
-            ConversionMediaCategory.Document -> throw LocalizedFailure(localizedText(R.string.message_compatibility_engine_is_not_connected_for_documents))
-            ConversionMediaCategory.Markdown -> throw LocalizedFailure(localizedText(R.string.message_compatibility_engine_is_not_connected_for_documents))
-            ConversionMediaCategory.Font -> throw LocalizedFailure(localizedText(R.string.message_compatibility_engine_is_not_connected_for_fonts))
-            ConversionMediaCategory.Subtitle -> throw LocalizedFailure(localizedText(R.string.ui_failed))
+        val target = requireNotNull(TargetId.fromKey(input.targetFormat))
+        val parameters = guiParameters(
+            target, input.videoOptions, input.audioOptions, durationMs,
+            opticalFlow = if (input.category == ConversionMediaCategory.Video &&
+                input.videoOptions.frameInterpolation == VideoFrameInterpolationMode.OpticalFlow2x
+            ) opticalFlowFilter(input) else null
+        )
+        return parameters.arguments(
+            input = inputPath,
+            output = outputFile.absolutePath,
+            startSeconds = trimWindow.startSeconds,
+            durationLimitMs = trimWindow.durationLimitMs,
+            trimmed = trimWindow.isTrimmed,
+            pictureStreamIndex = audioMetadata?.pictureStreamIndex,
+            flacBitDepth = audioMetadata?.flacStreamInfo?.let { AudioMetadataCodec.flacBitDepth(it) }
+        ) { args ->
+            audioMetadata?.let { addAudioMetadataArguments(args, it, includePicture = false) }
         }
     }
-
 
     private fun addAudioMetadataArguments(
         arguments: MutableList<String>,
@@ -5862,175 +5868,6 @@ class ConversionService : Service() {
         }
     }
 
-    private fun ffmpegVideoArgumentsFor(
-        input: ConversionTaskInput,
-        inputPath: String,
-        outputFile: File,
-        durationMs: Long?,
-        trimWindow: FfmpegTrimWindow
-    ): List<String> {
-        val videoProfile = ffmpegVideoProfileFor(input)
-            ?: throw LocalizedFailure(localizedText(R.string.message_unsupported_video_target_1_s, input.targetFormat))
-        val videoAudioOptions = ffmpegVideoAudioOptionsFor(
-            compressionMode = input.videoOptions.compressionMode,
-            manualAudioOptions = input.audioOptions
-        )
-        val includeAudio = videoAudioOptions.advanced.volume != AudioVolumeMode.Mute
-        return buildList {
-            add("-hide_banner")
-            add("-nostdin")
-            add("-y")
-            addFfmpegTrimInputOptions(trimWindow)
-            add("-i")
-            add(inputPath)
-            add("-ignore_unknown")
-            add("-map")
-            add("0:v:0")
-            if (includeAudio) {
-                add("-map")
-                add("0:a:0?")
-            }
-            add("-sn")
-            add("-dn")
-            if (!includeAudio) {
-                add("-an")
-            }
-            val isVpx = videoProfile.videoCodec == FFMPEG_VIDEO_ENCODER_VP9 ||
-                videoProfile.videoCodec == FFMPEG_VIDEO_ENCODER_VP8
-            val isWebm = videoProfile.format == "webm"
-            add("-c:v")
-            add(videoProfile.videoCodec)
-            add("-pix_fmt")
-            add(videoProfile.pixelFormat)
-            if (isVpx) {
-                add("-deadline")
-                add("realtime")
-                add("-cpu-used")
-                add("4")
-                if (videoProfile.videoCodec == FFMPEG_VIDEO_ENCODER_VP9) {
-                    add("-row-mt")
-                    add("1")
-                }
-                add("-threads")
-                add(Runtime.getRuntime().availableProcessors().coerceIn(1, 8).toString())
-            }
-            if (videoProfile.preset != null) {
-                add("-preset")
-                add(videoProfile.preset)
-            }
-            input.videoOptions.videoBitrate?.let { bitrate ->
-                add("-b:v")
-                add(bitrate.toString())
-            } ?: run {
-                if (isVpx) {
-                    add("-b:v")
-                    add("0")
-                }
-                add("-crf")
-                add(videoProfile.crf)
-            }
-            ffmpegVideoFilterFor(input, durationMs)?.let { filter ->
-                add("-vf")
-                add(filter)
-            }
-            val isInterpolationActive =
-                input.videoOptions.frameInterpolation != VideoFrameInterpolationMode.Off
-            if (!isInterpolationActive) {
-                input.videoOptions.maxFrameRate
-                    ?.takeIf { it > 0 }
-                    ?.let { maxFrameRate ->
-                        add("-fpsmax")
-                        add(maxFrameRate.toString())
-                    }
-            }
-            if (videoProfile.videoTag != null) {
-                add("-tag:v")
-                add(videoProfile.videoTag)
-            }
-            if (includeAudio) {
-                add("-c:a")
-                add(if (isWebm) FFMPEG_OPUS_ENCODER else FFMPEG_AAC_ENCODER)
-                addFfmpegAudioOptions(
-                    audioOptions = videoAudioOptions,
-                    audioProfile = if (isWebm) ffmpegOpusAudioProfile() else ffmpegAacAudioProfile(),
-                    durationMs = durationMs,
-                    forceReverse = input.videoOptions.compressionMode == VideoCompressionMode.Standard &&
-                        !isInterpolationActive &&
-                        input.videoOptions.advanced.reverse
-                )
-            }
-            if (videoProfile.useFastStart) {
-                add("-movflags")
-                add("+faststart")
-            }
-            add("-f")
-            add(videoProfile.format)
-            add(outputFile.absolutePath)
-        }
-    }
-
-    private fun ffmpegVideoAudioOptionsFor(
-        compressionMode: VideoCompressionMode,
-        manualAudioOptions: AudioExportOptions
-    ): AudioExportOptions {
-        return when (compressionMode) {
-            VideoCompressionMode.Standard -> manualAudioOptions
-            VideoCompressionMode.VisualLossless -> AudioExportOptions(audioBitrate = 192_000)
-            VideoCompressionMode.BalancedShrink -> AudioExportOptions(audioBitrate = 160_000)
-            VideoCompressionMode.SmallFile -> AudioExportOptions(audioBitrate = 128_000)
-        }
-    }
-
-    private fun MutableList<String>.addFfmpegAudioOptions(
-        audioOptions: AudioExportOptions,
-        audioProfile: FfmpegAudioProfile,
-        durationMs: Long?,
-        forceReverse: Boolean = false
-    ) {
-        ffmpegAudioFilterFor(audioOptions, durationMs, forceReverse)?.let { filter ->
-            add("-af")
-            add(filter)
-        }
-        if (audioProfile.supportsBitrate) {
-            if (
-                audioProfile.codec == FFMPEG_MP3_ENCODER &&
-                    audioOptions.mp3BitrateMode == Mp3BitrateMode.Vbr
-            ) {
-                add("-q:a")
-                add(audioOptions.mp3VbrQuality.coerceIn(MP3_VBR_QUALITY_MIN, MP3_VBR_QUALITY_MAX).toString())
-            } else {
-                audioOptions.audioBitrate?.let { bitrate ->
-                    add("-b:a")
-                    add(bitrate.toString())
-                }
-            }
-        }
-        if (audioProfile.supportsSampleRate) {
-            audioOptions.sampleRateHz?.let { sampleRateHz ->
-                if (audioProfile.codec == FFMPEG_OPUS_ENCODER) {
-                    if (sampleRateHz in OPUS_SUPPORTED_SAMPLE_RATES) {
-                        add("-ar")
-                        add(sampleRateHz.toString())
-                    } else {
-                        Log.w(
-                            TAG,
-                            "Ignoring unsupported sample rate $sampleRateHz for Opus; libopus will auto-resample"
-                        )
-                    }
-                } else {
-                    add("-ar")
-                    add(sampleRateHz.toString())
-                }
-            }
-        }
-        if (audioProfile.supportsChannelCount) {
-            audioOptions.channelCount?.let { channelCount ->
-                add("-ac")
-                add(channelCount.toString())
-            }
-        }
-    }
-
     private fun MutableList<String>.addFfmpegTrimInputOptions(
         trimWindow: FfmpegTrimWindow,
         durationLimitMs: Long? = trimWindow.durationLimitMs
@@ -6043,24 +5880,6 @@ class ConversionService : Service() {
             add("-t")
             add(ffmpegSeconds(durationMs.toDouble() / 1000.0))
         }
-    }
-
-    private fun ffmpegAacAudioProfile(): FfmpegAudioProfile {
-        return FfmpegAudioProfile(
-            codec = FFMPEG_AAC_ENCODER,
-            format = "ipod",
-            useFastStart = true,
-            requiredEncoder = FFMPEG_AAC_ENCODER,
-            supportsAttachedPicture = true
-        )
-    }
-
-    private fun ffmpegOpusAudioProfile(): FfmpegAudioProfile {
-        return FfmpegAudioProfile(
-            codec = FFMPEG_OPUS_ENCODER,
-            format = "opus",
-            requiredEncoder = FFMPEG_OPUS_ENCODER
-        )
     }
 
     private fun formatFfmpegFps(fps: Double): String {
@@ -6227,267 +6046,17 @@ class ConversionService : Service() {
             "h='if(gte(iw\\,ih)\\,min(ih\\,$targetShortSide)\\,-2)':flags=lanczos"
     }
 
-    private fun ffmpegVideoProfileFor(input: ConversionTaskInput): FfmpegVideoProfile? {
-        val targetExtension = videoTargetExtensionFor(input.targetFormat) ?: return null
-        val videoCodec = when (targetExtension) {
-            "webm" -> {
-                if (input.videoOptions.videoMimeType == VideoExportOptions.VIDEO_MIME_TYPE_VP8) {
-                    FFMPEG_VIDEO_ENCODER_VP8
-                } else {
-                    FFMPEG_VIDEO_ENCODER_VP9
-                }
+    private fun opticalFlowFilter(input: ConversionTaskInput): String {
+        val effectiveShortSide = input.videoOptions.maxShortSidePixels?.takeIf { it > 0 }
+            ?: run {
+                val sourceSize = input.inputInfo?.let { info ->
+                    val w = info.width ?: 0
+                    val h = info.height ?: 0
+                    if (w > 0 && h > 0) VideoSize(w, h) else null
+                } ?: readVideoSize(input.inputUri)
+                if (sourceSize == null || sourceSize.shortSide > 1080) 1080 else null
             }
-            else -> {
-                when (input.videoOptions.videoMimeType) {
-                    VideoExportOptions.VIDEO_MIME_TYPE_H265 -> FFMPEG_VIDEO_ENCODER_H265
-                    else -> FFMPEG_VIDEO_ENCODER_H264
-                }
-            }
-        }
-        return when (targetExtension) {
-            "mp4" -> FfmpegVideoProfile(
-                videoCodec = videoCodec,
-                format = "mp4",
-                useFastStart = true,
-                videoTag = if (videoCodec == FFMPEG_VIDEO_ENCODER_H265) "hvc1" else null,
-                preset = videoPresetFor(input.videoOptions.compressionMode),
-                crf = videoCrfFor(videoCodec, input.videoOptions.compressionMode)
-            )
-            "mov" -> FfmpegVideoProfile(
-                videoCodec = videoCodec,
-                format = "mov",
-                useFastStart = true,
-                videoTag = if (videoCodec == FFMPEG_VIDEO_ENCODER_H265) "hvc1" else null,
-                preset = videoPresetFor(input.videoOptions.compressionMode),
-                crf = videoCrfFor(videoCodec, input.videoOptions.compressionMode)
-            )
-            "mkv" -> FfmpegVideoProfile(
-                videoCodec = videoCodec,
-                format = "matroska",
-                preset = videoPresetFor(input.videoOptions.compressionMode),
-                crf = videoCrfFor(videoCodec, input.videoOptions.compressionMode)
-            )
-            "webm" -> FfmpegVideoProfile(
-                videoCodec = videoCodec,
-                format = "webm",
-                preset = null,
-                crf = videoCrfFor(videoCodec, input.videoOptions.compressionMode)
-            )
-            else -> null
-        }
-    }
-
-    private fun videoPresetFor(compressionMode: VideoCompressionMode): String {
-        return when (compressionMode) {
-            VideoCompressionMode.Standard -> FFMPEG_STANDARD_VIDEO_PRESET
-            VideoCompressionMode.VisualLossless,
-            VideoCompressionMode.BalancedShrink,
-            VideoCompressionMode.SmallFile -> FFMPEG_PRESET_COMPRESSION_MEDIUM
-        }
-    }
-
-    private fun videoCrfFor(videoCodec: String, compressionMode: VideoCompressionMode): String {
-        return when (compressionMode) {
-            VideoCompressionMode.Standard -> defaultVideoCrfFor(videoCodec)
-            VideoCompressionMode.VisualLossless -> {
-                when (videoCodec) {
-                    FFMPEG_VIDEO_ENCODER_H265 -> FFMPEG_VISUAL_LOSSLESS_CRF_H265
-                    FFMPEG_VIDEO_ENCODER_VP9, FFMPEG_VIDEO_ENCODER_VP8 -> FFMPEG_VISUAL_LOSSLESS_CRF_VP9
-                    else -> FFMPEG_VISUAL_LOSSLESS_CRF_H264
-                }
-            }
-            VideoCompressionMode.BalancedShrink -> {
-                when (videoCodec) {
-                    FFMPEG_VIDEO_ENCODER_H265 -> FFMPEG_BALANCED_SHRINK_CRF_H265
-                    FFMPEG_VIDEO_ENCODER_VP9, FFMPEG_VIDEO_ENCODER_VP8 -> FFMPEG_BALANCED_SHRINK_CRF_VP9
-                    else -> FFMPEG_BALANCED_SHRINK_CRF_H264
-                }
-            }
-            VideoCompressionMode.SmallFile -> {
-                when (videoCodec) {
-                    FFMPEG_VIDEO_ENCODER_H265 -> FFMPEG_SMALL_FILE_CRF_H265
-                    FFMPEG_VIDEO_ENCODER_VP9, FFMPEG_VIDEO_ENCODER_VP8 -> FFMPEG_SMALL_FILE_CRF_VP9
-                    else -> FFMPEG_SMALL_FILE_CRF_H264
-                }
-            }
-        }
-    }
-
-    private fun defaultVideoCrfFor(videoCodec: String): String {
-        return when (videoCodec) {
-            FFMPEG_VIDEO_ENCODER_H265 -> FFMPEG_DEFAULT_CRF_H265
-            FFMPEG_VIDEO_ENCODER_VP9, FFMPEG_VIDEO_ENCODER_VP8 -> FFMPEG_DEFAULT_CRF_VP9
-            else -> FFMPEG_DEFAULT_CRF_H264
-        }
-    }
-
-    private fun ffmpegVideoFilterFor(
-        input: ConversionTaskInput,
-        durationMs: Long?
-    ): String? {
-        val isOpticalFlowActive = input.category == ConversionMediaCategory.Video &&
-            !isVideoAnimatedImageOutput(input) &&
-            input.videoOptions.frameInterpolation == VideoFrameInterpolationMode.OpticalFlow2x
-        val advanced = if (input.videoOptions.compressionMode == VideoCompressionMode.Standard && !isOpticalFlowActive) {
-            input.videoOptions.advanced
-        } else {
-            VideoAdvancedOptions()
-        }
-        val filters = buildList {
-            if (isOpticalFlowActive) {
-                val effectiveShortSide = input.videoOptions.maxShortSidePixels?.takeIf { it > 0 }
-                    ?: run {
-                        val sourceSize = input.inputInfo?.let { info ->
-                            val w = info.width ?: 0
-                            val h = info.height ?: 0
-                            if (w > 0 && h > 0) VideoSize(w, h) else null
-                        } ?: readVideoSize(input.inputUri)
-                        if (sourceSize == null || sourceSize.shortSide > 1080) 1080 else null
-                    }
-                ffmpegVideoScaleFilterFor(effectiveShortSide)?.let { add(it) }
-                val sourceFps = probeVideoFrameRate(input.inputUri, input.inputInfo?.frameRate)
-                val targetFps = (sourceFps * 2.0f).coerceIn(24.0f, 120.0f)
-                val targetFpsFormatted = if (targetFps % 1.0f == 0.0f) {
-                    targetFps.toInt().toString()
-                } else {
-                    String.format(Locale.US, "%.3f", targetFps).trimEnd('0').trimEnd('.')
-                }
-                add("minterpolate=fps=$targetFpsFormatted:mi_mode=mci:mc_mode=obmc:me_mode=bilat:me=epzs:mb_size=16:search_param=32:vsbmc=0:scd=fdiff:scd_threshold=10")
-            } else {
-                addAll(ffmpegVideoRotationFiltersFor(advanced.rotation))
-                addAll(ffmpegVideoMirrorFiltersFor(advanced.mirror))
-                ffmpegVideoAspectFilterFor(advanced.aspectRatio)?.let { add(it) }
-                ffmpegVideoScaleFilterFor(input.videoOptions.maxShortSidePixels)?.let { add(it) }
-                if (advanced.reverse) add("reverse")
-                ffmpegVideoMotionBlurFilterFor(advanced.motionBlur)?.let { add(it) }
-                advanced.fadeInSeconds?.let { seconds ->
-                    add("fade=t=in:st=0:d=${ffmpegSeconds(seconds.toDouble())}")
-                }
-                advanced.fadeOutSeconds?.let { seconds ->
-                    durationMs?.let {
-                        add(
-                            "fade=t=out:st=${ffmpegFadeOutStartSeconds(it, seconds)}:" +
-                                "d=${ffmpegSeconds(seconds.toDouble())}"
-                        )
-                    }
-                }
-            }
-        }
-        return filters.takeIf { it.isNotEmpty() }?.joinToString(separator = ",")
-    }
-
-    private fun ffmpegVideoRotationFiltersFor(rotation: VideoRotationMode): List<String> {
-        return when (rotation) {
-            VideoRotationMode.Clockwise90 -> listOf("transpose=clock")
-            VideoRotationMode.CounterClockwise90 -> listOf("transpose=cclock")
-            VideoRotationMode.Rotate180 -> listOf("transpose=clock", "transpose=clock")
-            VideoRotationMode.None -> emptyList()
-        }
-    }
-
-    private fun ffmpegVideoMirrorFiltersFor(mirror: VideoMirrorMode): List<String> {
-        return when (mirror) {
-            VideoMirrorMode.Horizontal -> listOf("hflip")
-            VideoMirrorMode.Vertical -> listOf("vflip")
-            VideoMirrorMode.Both -> listOf("hflip", "vflip")
-            VideoMirrorMode.Off -> emptyList()
-        }
-    }
-
-    private fun ffmpegVideoAspectFilterFor(aspectRatio: VideoAspectRatioMode): String? {
-        val ratio = when (aspectRatio) {
-            VideoAspectRatioMode.Fit16By9,
-            VideoAspectRatioMode.Crop16By9 -> "(16/9)"
-            VideoAspectRatioMode.Fit9By16,
-            VideoAspectRatioMode.Crop9By16 -> "(9/16)"
-            VideoAspectRatioMode.Fit1By1,
-            VideoAspectRatioMode.Crop1By1 -> "1"
-            VideoAspectRatioMode.Keep -> return null
-        }
-        return when (aspectRatio) {
-            VideoAspectRatioMode.Fit16By9,
-            VideoAspectRatioMode.Fit9By16,
-            VideoAspectRatioMode.Fit1By1 ->
-                "pad=w='if(gt(iw/ih\\,$ratio)\\,iw\\,ceil(ih*$ratio/2)*2)':" +
-                    "h='if(gt(iw/ih\\,$ratio)\\,ceil(iw/($ratio)/2)*2\\,ih)':" +
-                    "x=(ow-iw)/2:y=(oh-ih)/2:color=black"
-            VideoAspectRatioMode.Crop16By9,
-            VideoAspectRatioMode.Crop9By16,
-            VideoAspectRatioMode.Crop1By1 ->
-                "crop=w='if(gt(iw/ih\\,$ratio)\\,floor(ih*$ratio/2)*2\\,iw)':" +
-                    "h='if(gt(iw/ih\\,$ratio)\\,ih\\,floor(iw/($ratio)/2)*2)':" +
-                    "x=(iw-ow)/2:y=(ih-oh)/2"
-            VideoAspectRatioMode.Keep -> null
-        }
-    }
-
-    private fun ffmpegVideoScaleFilterFor(targetShortSide: Int?): String? {
-        val shortSide = targetShortSide?.takeIf { it > 0 } ?: return null
-        return "scale=w='if(gte(iw\\,ih)\\,-2\\,min(iw\\,$shortSide))':" +
-            "h='if(gte(iw\\,ih)\\,min(ih\\,$shortSide)\\,-2)':flags=lanczos"
-    }
-
-    private fun ffmpegVideoMotionBlurFilterFor(motionBlur: VideoMotionBlurMode): String? {
-        return when (motionBlur) {
-            VideoMotionBlurMode.Subtle -> "tmix=frames=3:weights='1 2 1'"
-            VideoMotionBlurMode.Standard -> "tmix=frames=5:weights='1 2 4 2 1'"
-            VideoMotionBlurMode.Heavy -> "tmix=frames=7:weights='1 1 2 4 2 1 1'"
-            VideoMotionBlurMode.Off -> null
-        }
-    }
-
-    private fun ffmpegAudioFilterFor(
-        audioOptions: AudioExportOptions,
-        durationMs: Long?,
-        forceReverse: Boolean = false
-    ): String? {
-        val advanced = audioOptions.advanced
-        val filters = buildList {
-            if (forceReverse || advanced.reverse) add("areverse")
-            ffmpegAudioDenoiseFilterFor(advanced.noiseReduction)?.let { add(it) }
-            when (advanced.volume) {
-                AudioVolumeMode.Mute -> add("volume=0")
-                AudioVolumeMode.Half -> add("volume=0.5")
-                AudioVolumeMode.OneAndHalf -> add("volume=1.5")
-                AudioVolumeMode.Double -> add("volume=2.0")
-                AudioVolumeMode.Original -> Unit
-            }
-            when (advanced.echo) {
-                AudioEchoMode.Light -> add("aecho=0.8:0.88:60:0.35")
-                AudioEchoMode.Room -> add("aecho=0.8:0.9:80|160:0.35|0.25")
-                AudioEchoMode.Off -> Unit
-            }
-            advanced.fadeInSeconds?.let { seconds ->
-                add("afade=t=in:st=0:d=${ffmpegSeconds(seconds.toDouble())}")
-            }
-            advanced.fadeOutSeconds?.let { seconds ->
-                durationMs?.let {
-                    add(
-                        "afade=t=out:st=${ffmpegFadeOutStartSeconds(it, seconds)}:" +
-                            "d=${ffmpegSeconds(seconds.toDouble())}"
-                    )
-                }
-            }
-        }
-        return filters.takeIf { it.isNotEmpty() }?.joinToString(separator = ",")
-    }
-
-    private fun ffmpegAudioDenoiseFilterFor(mode: AudioNoiseReductionMode): String? {
-        return when (mode) {
-            AudioNoiseReductionMode.Light -> "afftdn=nr=6"
-            AudioNoiseReductionMode.Standard -> "afftdn=nr=12"
-            AudioNoiseReductionMode.Off -> null
-        }
-    }
-
-    private fun ffmpegFadeOutStartSeconds(durationMs: Long, fadeSeconds: Float): String {
-        val startSeconds = (durationMs.toDouble() / 1000.0 - fadeSeconds.toDouble())
-            .coerceAtLeast(0.0)
-        return ffmpegSeconds(startSeconds)
-    }
-
-    private fun ffmpegSeconds(seconds: Double): String {
-        return String.format(Locale.US, "%.3f", seconds)
+        return opticalFlowGraph(effectiveShortSide, probeVideoFrameRate(input.inputUri, input.inputInfo?.frameRate))
     }
 
     private fun scaledVideoSizeFor(sourceSize: VideoSize, targetShortSide: Int): VideoSize {
@@ -6517,43 +6086,6 @@ class ConversionService : Service() {
         return if (rounded % 2 == 0) rounded else (rounded - 1).coerceAtLeast(2)
     }
 
-    private fun ffmpegAudioProfileFor(input: ConversionTaskInput): FfmpegAudioProfile? {
-        val targetExtension = audioTargetExtensionFor(input.targetFormat) ?: return null
-        return when (targetExtension) {
-            "mp3" -> FfmpegAudioProfile(
-                codec = FFMPEG_MP3_ENCODER,
-                format = "mp3",
-                requiredEncoder = FFMPEG_MP3_ENCODER,
-                supportsAttachedPicture = true
-            )
-            "m4a" -> ffmpegAacAudioProfile()
-            "wav" -> FfmpegAudioProfile(
-                codec = FFMPEG_WAV_ENCODER,
-                format = "wav",
-                supportsBitrate = false,
-                requiredEncoder = FFMPEG_WAV_ENCODER
-            )
-            "flac" -> FfmpegAudioProfile(
-                codec = FFMPEG_FLAC_ENCODER,
-                format = "flac",
-                supportsBitrate = false,
-                requiredEncoder = FFMPEG_FLAC_ENCODER,
-                supportsAttachedPicture = true
-            )
-            "wma" -> FfmpegAudioProfile(
-                codec = FFMPEG_WMA_ENCODER,
-                format = "asf",
-                requiredEncoder = FFMPEG_WMA_ENCODER
-            )
-            "opus" -> FfmpegAudioProfile(
-                codec = FFMPEG_OPUS_ENCODER,
-                format = "opus",
-                requiredEncoder = FFMPEG_OPUS_ENCODER
-            )
-            else -> null
-        }
-    }
-
     private suspend fun executeFfmpeg(
         input: ConversionTaskInput,
         arguments: List<String>,
@@ -6569,10 +6101,11 @@ class ConversionService : Service() {
             "Starting FFmpeg compatibility export category=${input.category} " +
                 "target=${input.targetFormat} displayName=${input.displayName} " +
                 "durationMs=$durationMs inputSource=$inputSourceLabel " +
-                "command=${formatFfmpegArguments(arguments)}"
+                if (input.customParameters == null) "command=${formatFfmpegArguments(arguments)}" else "custom=true"
         )
 
-        val session = FFmpegKit.executeWithArgumentsAsync(
+        val custom = input.customParameters != null
+        val session = FFmpegSession.create(
             arguments.toTypedArray(),
             { session ->
                 if (resumed.compareAndSet(false, true)) {
@@ -6585,7 +6118,8 @@ class ConversionService : Service() {
                                 "FFmpeg compatibility export completed category=${input.category} " +
                                     "target=${input.targetFormat} displayName=${input.displayName}"
                             )
-                            FfmpegRunResult(success = true, cancelled = false)
+                            val report = if (input.customParameters?.reportOnly == true) ffmpegReport(session) else null
+                            FfmpegRunResult(success = true, cancelled = false, diagnostic = report)
                         }
                         ReturnCode.isCancel(returnCode) -> {
                             Log.i(
@@ -6596,23 +6130,31 @@ class ConversionService : Service() {
                             FfmpegRunResult(success = false, cancelled = true)
                         }
                         else -> {
-                            val outputTail = ffmpegOutputTail(
-                                session.getAllLogsAsString(FFMPEG_LOG_DRAIN_TIMEOUT_MS)
-                            ).ifBlank {
-                                snapshotFfmpegLogTail(logTail)
+                            val outputTail = if (custom) {
+                                // Keep only the native errors on this task, out of logcat and notifications.
+                                val errors = session.getAllLogs(FFMPEG_LOG_DRAIN_TIMEOUT_MS)
+                                    .filter { it.level <= Level.AV_LOG_ERROR }
+                                    .takeLast(8)
+                                    .joinToString("") { it.message }
+                                ffmpegOutputTail(errors).ifBlank { snapshotFfmpegLogTail(logTail) }
+                            } else {
+                                ffmpegOutputTail(session.getAllLogsAsString(FFMPEG_LOG_DRAIN_TIMEOUT_MS))
+                                    .ifBlank { snapshotFfmpegLogTail(logTail) }
                             }
                             Log.e(
                                 TAG,
                                 "FFmpeg compatibility export failed category=${input.category} " +
                                     "target=${input.targetFormat} displayName=${input.displayName} " +
                                     "inputSource=$inputSourceLabel returnCode=$returnCode " +
-                                    "outputTail=$outputTail"
+                                    if (input.customParameters == null) "outputTail=$outputTail" else "custom=true"
                             )
                             FfmpegRunResult(
                                 success = false,
                                 cancelled = false,
-                                message = compatibilityFailureMessageFor(input, outputTail),
-                                outputTail = outputTail
+                                message = if (custom) localizedText(R.string.params_error_execution)
+                                    else compatibilityFailureMessageFor(input, outputTail),
+                                outputTail = outputTail.takeUnless { custom },
+                                diagnostic = outputTail.takeIf { custom && it.isNotBlank() }
                             )
                         }
                     }
@@ -6636,9 +6178,11 @@ class ConversionService : Service() {
                         scaledFfmpegProgress(progress, progressStart, progressEnd)
                     )
                 }
-            }
+            },
+            if (custom) LogRedirectionStrategy.NEVER_PRINT_LOGS else FFmpegKitConfig.getLogRedirectionStrategy()
         )
         activeFfmpegSession = session
+        FFmpegKitConfig.asyncFFmpegExecute(session)
         continuation.invokeOnCancellation {
             runCatching {
                 FFmpegKit.cancel(session.getSessionId())
@@ -6646,6 +6190,20 @@ class ConversionService : Service() {
                 Log.w(TAG, "Could not cancel FFmpeg session", exception)
             }
         }
+    }
+
+    // Keep lengthy analysis output bounded. Walk from the end so the final
+    // measurements survive even with a verbose log level on a long input.
+    private fun ffmpegReport(session: FFmpegSession): String {
+        val lines = ArrayDeque<String>()
+        var remaining = FFMPEG_REPORT_LIMIT
+        for (log in session.getAllLogs(FFMPEG_LOG_DRAIN_TIMEOUT_MS).asReversed()) {
+            if (remaining <= 0) break
+            val message = log.message.takeLast(remaining)
+            lines.addFirst(message)
+            remaining -= message.length
+        }
+        return lines.joinToString("").trim()
     }
 
     private fun scaledFfmpegProgress(
@@ -6830,7 +6388,7 @@ class ConversionService : Service() {
             .toLong()
             .coerceAtLeast(1L)
         val estimatedBufferBytes =
-            reverseBufferSize.width.toLong() *
+            reverseBufferSize.width.toDouble() *
                 reverseBufferSize.height.toLong() *
                 FFMPEG_VIDEO_REVERSE_BYTES_PER_PIXEL *
                 frameCount
@@ -6861,18 +6419,16 @@ class ConversionService : Service() {
         } else {
             readVideoSize(input.inputUri)
         } ?: return null
-        val targetShortSide = input.videoOptions.maxShortSidePixels
-            ?.takeIf { it > 0 }
-            ?: return sourceSize
-        return if (sourceSize.shortSide > targetShortSide) {
-            scaledVideoSizeFor(sourceSize, targetShortSide)
-        } else {
-            sourceSize
-        }
+        input.customParameters?.let { return it.reverseFrameSize(sourceSize) }
+        val parameters = guiParameters(
+            requireNotNull(TargetId.fromKey(input.targetFormat)), input.videoOptions, input.audioOptions, null
+        )
+        return parameters.reverseFrameSize(sourceSize)
     }
 
     private fun ffmpegMissingFilterMessageFor(input: ConversionTaskInput): LocalizedText? {
-        val missingFilter = requiredFfmpegFiltersFor(input).firstOrNull { filter ->
+        val required = requiredFfmpegFiltersFor(input)
+        val missingFilter = required.firstOrNull { filter ->
             ffmpegFilterAvailable(filter) == false
         } ?: return null
         Log.e(
@@ -7008,7 +6564,7 @@ class ConversionService : Service() {
                 } else if (isVideoAnimatedWebpOutput(input)) {
                     listOf(FFMPEG_PAM_ENCODER)
                 } else {
-                    val profile = ffmpegVideoProfileFor(input) ?: return null
+                    val profile = ffmpegVideoProfileFor(TargetId.fromKey(input.targetFormat), input.videoOptions) ?: return null
                     val audioOptions = ffmpegVideoAudioOptionsFor(
                         compressionMode = input.videoOptions.compressionMode,
                         manualAudioOptions = input.audioOptions
@@ -7022,8 +6578,8 @@ class ConversionService : Service() {
                 }
             }
             ConversionMediaCategory.Audio -> {
-                val profile = ffmpegAudioProfileFor(input) ?: return null
-                listOfNotNull(profile.requiredEncoder)
+                val profile = ffmpegAudioProfileFor(TargetId.fromKey(input.targetFormat)) ?: return null
+                listOf(profile.codec)
             }
             ConversionMediaCategory.Image,
             ConversionMediaCategory.Pdf,
@@ -7747,27 +7303,26 @@ class ConversionService : Service() {
             val outputUris = mutableListOf<Uri>()
             var outputDirectoryUri: Uri? = null
             var outputSizeBytes = 0L
+            val command = input.customParameters
+            val profiles = command?.outputs?.map(::customOutputProfile)
             try {
                 tempFiles.forEachIndexed { index, tempFile ->
                     if (Thread.currentThread().isInterrupted || ConversionTaskStore.isCancelled()) {
                         throw InterruptedException()
                     }
                     outputSizeBytes += tempFile.length().coerceAtLeast(0L)
-                    val createdOutput = createOutput(
-                        input,
-                        outputNameForPage(
-                            input = input,
-                            extension = outputProfile.extension,
-                            pageIndex = index,
-                            pageCount = tempFiles.size
-                        ),
-                        outputProfile
-                    )
+                    val profile = profiles?.get(index) ?: outputProfile
+                    val displayName = if (command != null) {
+                        customOutputName(input, command.outputs[index], index)
+                    } else {
+                        outputNameForPage(input, profile.extension, index, tempFiles.size)
+                    }
+                    val createdOutput = createOutput(input, displayName, profile)
                     val createdOutputUri = createdOutput.uri
-                    outputDirectoryUri = createdOutput.outputDirectoryUri
+                    if (index == 0) outputDirectoryUri = createdOutput.outputDirectoryUri
                     outputUris.add(createdOutputUri)
                     copyFileToOutput(tempFile, createdOutputUri)
-                    finalizeOutput(createdOutput.isDefaultPublicDestination, createdOutputUri, outputProfile.mimeType)
+                    finalizeOutput(createdOutput.isDefaultPublicDestination, createdOutputUri, profile.mimeType)
                     tempFile.delete()
                 }
                 handler.post {
@@ -7777,13 +7332,15 @@ class ConversionService : Service() {
                         return@post
                     }
                     activeTempFile = null
+                    val mixed = profiles?.any { it.mimeType != outputProfile.mimeType } == true
+                    val info = aggregateOutputInfo(outputProfile, outputUris.size, outputSizeBytes)
                     ConversionTaskStore.markCompleted(
                         index = taskIndex,
                         outputUri = outputUris.firstOrNull(),
                         outputUris = outputUris.toList(),
                         outputDirectoryUri = outputDirectoryUri,
-                        outputMimeType = outputProfile.mimeType,
-                        outputInfo = aggregateOutputInfo(outputProfile, outputUris.size, outputSizeBytes)
+                        outputMimeType = if (mixed) "*/*" else outputProfile.mimeType,
+                        outputInfo = if (command == null) info else info.copy(formatLabel = command.outputLabel)
                     )
                     taskIndex += 1
                     processNextTask()
@@ -7793,7 +7350,7 @@ class ConversionService : Service() {
                 tempFiles.forEach { it.delete() }
                 handler.post { cancelRun() }
             } catch (exception: Throwable) {
-                Log.w(TAG, "Could not save PDF image export", exception)
+                Log.w(TAG, "Could not save export files", exception)
                 outputUris.forEach { deleteOutputQuietly(it) }
                 tempFiles.forEach { it.delete() }
                 handler.post {
@@ -7883,7 +7440,7 @@ class ConversionService : Service() {
         }.also { it.start() }
     }
 
-    private fun failCurrentTask(message: LocalizedText) {
+    private fun failCurrentTask(message: LocalizedText, diagnostic: String? = null) {
         val input = ConversionTaskStore.inputAt(taskIndex)
         Log.e(
             TAG,
@@ -7895,7 +7452,7 @@ class ConversionService : Service() {
         activeTempFile?.delete()
         activeTempFile = null
         currentTaskSaving = false
-        ConversionTaskStore.markFailed(taskIndex, message)
+        ConversionTaskStore.markFailed(taskIndex, message, diagnostic)
         taskIndex += 1
         if (taskIndex < ConversionTaskStore.taskCount()) {
             updateNotification(
@@ -7978,7 +7535,7 @@ class ConversionService : Service() {
     ): CreatedOutput {
         return when (val destination = input.outputDestination) {
             OutputDestination.DefaultPublicDirectory -> CreatedOutput(
-                uri = createDefaultOutput(displayName, outputProfile),
+                uri = createDefaultOutput(displayName, outputProfile, reserveName = input.customParameters != null),
                 outputDirectoryUri = defaultOutputDirectoryUriFor(outputProfile),
                 isDefaultPublicDestination = true
             )
@@ -7998,7 +7555,7 @@ class ConversionService : Service() {
                     Log.w(TAG, "Custom output directory unavailable, falling back to default output", throwable)
                     handleCustomOutputDirectoryUnavailable()
                     CreatedOutput(
-                        uri = createDefaultOutput(displayName, outputProfile),
+                        uri = createDefaultOutput(displayName, outputProfile, reserveName = input.customParameters != null),
                         outputDirectoryUri = defaultOutputDirectoryUriFor(outputProfile),
                         isDefaultPublicDestination = true
                     )
@@ -8123,10 +7680,11 @@ class ConversionService : Service() {
     private fun createDefaultOutput(
         displayName: String,
         outputProfile: OutputProfile,
-        relativeSubdirectory: String? = null
+        relativeSubdirectory: String? = null,
+        reserveName: Boolean = false
     ): Uri {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return createLegacyDefaultOutput(outputProfile, displayName, relativeSubdirectory)
+            return createLegacyDefaultOutput(outputProfile, displayName, relativeSubdirectory, reserveName)
         }
 
         val relativePath = buildString {
@@ -8152,7 +7710,8 @@ class ConversionService : Service() {
     private fun createLegacyDefaultOutput(
         outputProfile: OutputProfile,
         displayName: String,
-        relativeSubdirectory: String? = null
+        relativeSubdirectory: String? = null,
+        reserveName: Boolean = false
     ): Uri {
         val publicDirectory = Environment.getExternalStoragePublicDirectory(
             defaultPublicDirectoryFor(outputProfile)
@@ -8165,7 +7724,15 @@ class ConversionService : Service() {
         if (!outputDirectory.exists() && !outputDirectory.mkdirs()) {
             throw LocalizedFailure(localizedText(R.string.message_could_not_create_output_directory))
         }
-        return Uri.fromFile(File(outputDirectory, displayName))
+        var file = File(outputDirectory, displayName)
+        if (reserveName) {
+            val base = file.nameWithoutExtension
+            var index = 1
+            while (!file.createNewFile()) {
+                file = File(outputDirectory, "$base (${index++}).${outputProfile.extension}")
+            }
+        }
+        return Uri.fromFile(file)
     }
 
     private fun defaultCollectionFor(outputProfile: OutputProfile): Uri {
@@ -8312,32 +7879,50 @@ class ConversionService : Service() {
         }
     }
 
+    private fun mediaOutputProfile(extension: String?): OutputProfile? = when (extension) {
+        "mp4" -> OutputProfile(extension = "mp4", mimeType = MIME_TYPE_MP4, kind = OutputMediaKind.Video)
+        "mkv" -> OutputProfile(extension = "mkv", mimeType = MIME_TYPE_MKV, kind = OutputMediaKind.Video)
+        "mov" -> OutputProfile(extension = "mov", mimeType = MIME_TYPE_MOV, kind = OutputMediaKind.Video)
+        "webm" -> OutputProfile(extension = "webm", mimeType = MIME_TYPE_WEBM, kind = OutputMediaKind.Video)
+        "gif" -> OutputProfile(extension = "gif", mimeType = MIME_TYPE_GIF, kind = OutputMediaKind.Image)
+        "webp" -> OutputProfile(extension = "webp", mimeType = MIME_TYPE_WEBP, kind = OutputMediaKind.Image)
+        "jpg" -> OutputProfile(extension = "jpg", mimeType = MIME_TYPE_JPEG, kind = OutputMediaKind.Image)
+        "png" -> OutputProfile(extension = "png", mimeType = MIME_TYPE_PNG, kind = OutputMediaKind.Image)
+        "mp3" -> OutputProfile(extension = "mp3", mimeType = MIME_TYPE_MP3, kind = OutputMediaKind.Audio)
+        "m4a" -> OutputProfile(extension = "m4a", mimeType = MIME_TYPE_M4A, kind = OutputMediaKind.Audio)
+        "wav" -> OutputProfile(extension = "wav", mimeType = MIME_TYPE_WAV, kind = OutputMediaKind.Audio)
+        "flac" -> OutputProfile(extension = "flac", mimeType = MIME_TYPE_FLAC, kind = OutputMediaKind.Audio)
+        "wma" -> OutputProfile(extension = "wma", mimeType = MIME_TYPE_WMA, kind = OutputMediaKind.Audio)
+        "opus" -> OutputProfile(extension = "opus", mimeType = MIME_TYPE_OPUS, kind = OutputMediaKind.Audio)
+        else -> null
+    }
+
+    private fun customOutputProfile(custom: FfmpegOutput): OutputProfile {
+        mediaOutputProfile(custom.extension)?.let { return it }
+        val extension = custom.extension
+        val mime = when (extension) {
+            "ts" -> "video/mp2t"
+            "ogg", "oga" -> "audio/ogg"
+            "aac" -> "audio/aac"
+            "ivf" -> "video/x-ivf"
+            "mka" -> "audio/x-matroska"
+            "avi" -> "video/x-msvideo"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+        }
+        val kind = when (mime.substringBefore('/')) {
+            "video" -> OutputMediaKind.Video
+            "audio" -> OutputMediaKind.Audio
+            "image" -> OutputMediaKind.Image
+            else -> OutputMediaKind.Document
+        }
+        return OutputProfile(extension, mime, kind)
+    }
+
     private fun outputProfileFor(input: ConversionTaskInput): OutputProfile? {
+        input.customParameters?.let { return customOutputProfile(it.output) }
         return when (input.category) {
-            ConversionMediaCategory.Video -> {
-                when (videoTargetExtensionFor(input.targetFormat)) {
-                    "mp4" -> OutputProfile(extension = "mp4", mimeType = MIME_TYPE_MP4, kind = OutputMediaKind.Video)
-                    "mkv" -> OutputProfile(extension = "mkv", mimeType = MIME_TYPE_MKV, kind = OutputMediaKind.Video)
-                    "mov" -> OutputProfile(extension = "mov", mimeType = MIME_TYPE_MOV, kind = OutputMediaKind.Video)
-                    "webm" -> OutputProfile(extension = "webm", mimeType = MIME_TYPE_WEBM, kind = OutputMediaKind.Video)
-                    "gif" -> OutputProfile(extension = "gif", mimeType = MIME_TYPE_GIF, kind = OutputMediaKind.Image)
-                    "webp" -> OutputProfile(extension = "webp", mimeType = MIME_TYPE_WEBP, kind = OutputMediaKind.Image)
-                    "jpg" -> OutputProfile(extension = "jpg", mimeType = MIME_TYPE_JPEG, kind = OutputMediaKind.Image)
-                    "png" -> OutputProfile(extension = "png", mimeType = MIME_TYPE_PNG, kind = OutputMediaKind.Image)
-                    else -> null
-                }
-            }
-            ConversionMediaCategory.Audio -> {
-                when (audioTargetExtensionFor(input.targetFormat)) {
-                    "mp3" -> OutputProfile(extension = "mp3", mimeType = MIME_TYPE_MP3, kind = OutputMediaKind.Audio)
-                    "m4a" -> OutputProfile(extension = "m4a", mimeType = MIME_TYPE_M4A, kind = OutputMediaKind.Audio)
-                    "wav" -> OutputProfile(extension = "wav", mimeType = MIME_TYPE_WAV, kind = OutputMediaKind.Audio)
-                    "flac" -> OutputProfile(extension = "flac", mimeType = MIME_TYPE_FLAC, kind = OutputMediaKind.Audio)
-                    "wma" -> OutputProfile(extension = "wma", mimeType = MIME_TYPE_WMA, kind = OutputMediaKind.Audio)
-                    "opus" -> OutputProfile(extension = "opus", mimeType = MIME_TYPE_OPUS, kind = OutputMediaKind.Audio)
-                    else -> null
-                }
-            }
+            ConversionMediaCategory.Video -> mediaOutputProfile(videoTargetExtensionFor(input.targetFormat))
+            ConversionMediaCategory.Audio -> mediaOutputProfile(audioTargetExtensionFor(input.targetFormat))
             ConversionMediaCategory.Image -> {
                 when {
                     input.targetFormat.equals("JPG", ignoreCase = true) ||
@@ -8518,28 +8103,6 @@ class ConversionService : Service() {
         Markdown
     }
 
-    private data class FfmpegVideoProfile(
-        val videoCodec: String,
-        val format: String,
-        val useFastStart: Boolean = false,
-        val pixelFormat: String = "yuv420p",
-        val preset: String? = "veryfast",
-        val crf: String,
-        val videoTag: String? = null
-    )
-
-    private data class FfmpegAudioProfile(
-        val codec: String,
-        val format: String,
-        val useFastStart: Boolean = false,
-        val supportsBitrate: Boolean = true,
-        val supportsSampleRate: Boolean = true,
-        val supportsChannelCount: Boolean = true,
-        val supportsAttachedPicture: Boolean = false,
-        val requiredEncoder: String? = null
-    )
-
-
     private data class GifStickerRung(
         val maxShortSide: Int,
         val maxFps: Int,
@@ -8552,6 +8115,7 @@ class ConversionService : Service() {
         val cancelled: Boolean,
         val message: LocalizedText? = null,
         val outputTail: String? = null,
+        val diagnostic: String? = null,
         val segmentTempFiles: List<File> = emptyList(),
         val completionNotice: LocalizedText? = null
     )
@@ -8560,8 +8124,8 @@ class ConversionService : Service() {
         val label: String,
         val path: String,
         val descriptor: ParcelFileDescriptor?
-    ) {
-        fun close() {
+    ) : java.io.Closeable {
+        override fun close() {
             descriptor?.close()
         }
     }
@@ -8599,13 +8163,6 @@ class ConversionService : Service() {
         fun delete() {
             directory.deleteRecursively()
         }
-    }
-
-    private data class VideoSize(
-        val width: Int,
-        val height: Int
-    ) {
-        val shortSide: Int = minOf(width, height)
     }
 
     private data class ImageDecodeSize(
@@ -8678,7 +8235,18 @@ class ConversionService : Service() {
             .ifBlank { "ZenConverter" }
     }
 
+    private fun customOutputName(input: ConversionTaskInput, output: FfmpegOutput, index: Int): String {
+        val base = sanitizedBaseNameFor(input)
+        val explicit = output.baseName?.replace(OUTPUT_TOKEN, base)
+            ?.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_")?.trim(' ', '.')?.ifBlank { null }
+        val name = explicit ?: if (index == 0) base else "${base}_${index + 1}"
+        return if ("$name.${output.extension}".equals(input.displayName, ignoreCase = true)) {
+            "$name (1).${output.extension}"
+        } else "$name.${output.extension}"
+    }
+
     private fun outputNameFor(input: ConversionTaskInput, extension: String): String {
+        input.customParameters?.let { return customOutputName(input, it.output, 0) }
         val baseName = sanitizedBaseNameFor(input)
         if (input.inputUris.size > 1) {
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -8931,38 +8499,12 @@ class ConversionService : Service() {
         private const val FFMPEG_LOG_DRAIN_TIMEOUT_MS = 1_000
         private const val FFMPEG_ENCODER_PROBE_TIMEOUT_MS = 2_000
         private const val FFMPEG_MEDIA_INFORMATION_PROBE_TIMEOUT_MS = 3_000
+        private const val FFMPEG_REPORT_LIMIT = 64 * 1024
         private const val FFMPEG_LOG_TAIL_LINES = 16
         private const val FFMPEG_LOG_LINE_LIMIT = 600
-        private const val FFMPEG_VIDEO_ENCODER_H264 = "libx264"
-        private const val FFMPEG_VIDEO_ENCODER_H265 = "libx265"
-        private const val FFMPEG_VIDEO_ENCODER_VP9 = "libvpx-vp9"
-        private const val FFMPEG_VIDEO_ENCODER_VP8 = "libvpx"
         private const val FFMPEG_GIF_ENCODER = "gif"
         private const val FFMPEG_PAM_ENCODER = "pam"
         private const val FFMPEG_VIDEO_WEBP_QUALITY = 75
-        private const val FFMPEG_AAC_ENCODER = "aac"
-        private const val FFMPEG_MP3_ENCODER = "libmp3lame"
-        private const val MP3_VBR_QUALITY_MIN = 0
-        private const val MP3_VBR_QUALITY_MAX = 9
-        private const val FFMPEG_WAV_ENCODER = "pcm_s16le"
-        private const val FFMPEG_FLAC_ENCODER = "flac"
-        private const val FFMPEG_WMA_ENCODER = "wmav2"
-        private const val FFMPEG_OPUS_ENCODER = "libopus"
-        private val OPUS_SUPPORTED_SAMPLE_RATES = setOf(48_000, 24_000, 16_000, 12_000, 8_000)
-        private const val FFMPEG_DEFAULT_CRF_H264 = "23"
-        private const val FFMPEG_DEFAULT_CRF_H265 = "28"
-        private const val FFMPEG_DEFAULT_CRF_VP9 = "30"
-        private const val FFMPEG_VISUAL_LOSSLESS_CRF_H264 = "18"
-        private const val FFMPEG_VISUAL_LOSSLESS_CRF_H265 = "20"
-        private const val FFMPEG_VISUAL_LOSSLESS_CRF_VP9 = "24"
-        private const val FFMPEG_BALANCED_SHRINK_CRF_H264 = "21"
-        private const val FFMPEG_BALANCED_SHRINK_CRF_H265 = "24"
-        private const val FFMPEG_BALANCED_SHRINK_CRF_VP9 = "31"
-        private const val FFMPEG_SMALL_FILE_CRF_H264 = "24"
-        private const val FFMPEG_SMALL_FILE_CRF_H265 = "28"
-        private const val FFMPEG_SMALL_FILE_CRF_VP9 = "38"
-        private const val FFMPEG_STANDARD_VIDEO_PRESET = "veryfast"
-        private const val FFMPEG_PRESET_COMPRESSION_MEDIUM = "medium"
         private const val FFMPEG_VIDEO_REVERSE_MAX_DURATION_MS = 60_000L
         private const val FFMPEG_VIDEO_REVERSE_MAX_BUFFER_BYTES = 256L * 1024L * 1024L
         private const val FFMPEG_VIDEO_REVERSE_BYTES_PER_PIXEL = 4L

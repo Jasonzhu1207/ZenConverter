@@ -26,7 +26,8 @@ data class ConversionTaskInput(
     val inputInfo: FileBasicInfo? = null,
     val gifFrameMode: GifFrameExportMode = GifFrameExportMode.FirstFrame,
     val pdfPasswords: List<String?> = emptyList(),
-    val contactSheetOptions: VideoContactSheetOptions = VideoContactSheetOptions()
+    val contactSheetOptions: VideoContactSheetOptions = VideoContactSheetOptions(),
+    val customParameters: FfmpegParameters? = null
 )
 
 data class VideoContactSheetOptions(
@@ -120,157 +121,6 @@ enum class ConversionMediaCategory {
     Markdown,
     Font,
     Subtitle
-}
-
-data class VideoExportOptions(
-    val maxShortSidePixels: Int? = null,
-    val videoBitrate: Int? = null,
-    val videoMimeType: String = VIDEO_MIME_TYPE_H264,
-    val maxFrameRate: Int? = null,
-    val compressionMode: VideoCompressionMode = VideoCompressionMode.Standard,
-    val frameInterpolation: VideoFrameInterpolationMode = VideoFrameInterpolationMode.Off,
-    val gifStickerMode: Boolean = false,
-    val trimRange: MediaTrimRange = MediaTrimRange(),
-    val advanced: VideoAdvancedOptions = VideoAdvancedOptions()
-) {
-    companion object {
-        const val VIDEO_MIME_TYPE_H264 = "video/avc"
-        const val VIDEO_MIME_TYPE_H265 = "video/hevc"
-        const val VIDEO_MIME_TYPE_VP9 = "video/x-vnd.on2.vp9"
-        const val VIDEO_MIME_TYPE_VP8 = "video/x-vnd.on2.vp8"
-    }
-}
-
-enum class VideoCompressionMode {
-    Standard,
-    VisualLossless,
-    BalancedShrink,
-    SmallFile
-}
-
-enum class VideoFrameInterpolationMode {
-    Off,
-    OpticalFlow2x,
-    Rife2x
-}
-
-data class AudioExportOptions(
-    val audioBitrate: Int? = null,
-    val mp3BitrateMode: Mp3BitrateMode = Mp3BitrateMode.Cbr,
-    val mp3VbrQuality: Int = DEFAULT_MP3_VBR_QUALITY,
-    val sampleRateHz: Int? = null,
-    val channelCount: Int? = null,
-    val trimRange: MediaTrimRange = MediaTrimRange(),
-    val advanced: AudioAdvancedOptions = AudioAdvancedOptions()
-)
-
-enum class Mp3BitrateMode {
-    Cbr,
-    Vbr
-}
-
-const val DEFAULT_MP3_VBR_QUALITY = 2
-
-data class MediaTrimRange(
-    val startSeconds: Double? = null,
-    val endSeconds: Double? = null,
-    val splitPoints: List<Double> = emptyList()
-) {
-    val isEnabled: Boolean
-        get() = startSeconds != null || endSeconds != null || splitPoints.isNotEmpty()
-
-    val isSplitActive: Boolean
-        get() = splitPoints.isNotEmpty()
-
-    val segmentCount: Int
-        get() = splitPoints.size + 1
-}
-
-data class VideoAdvancedOptions(
-    val reverse: Boolean = false,
-    val fadeInSeconds: Float? = null,
-    val fadeOutSeconds: Float? = null,
-    val mirror: VideoMirrorMode = VideoMirrorMode.Off,
-    val rotation: VideoRotationMode = VideoRotationMode.None,
-    val aspectRatio: VideoAspectRatioMode = VideoAspectRatioMode.Keep,
-    val motionBlur: VideoMotionBlurMode = VideoMotionBlurMode.Off
-) {
-    val hasEnabledEffects: Boolean
-        get() = reverse ||
-            fadeInSeconds != null ||
-            fadeOutSeconds != null ||
-            mirror != VideoMirrorMode.Off ||
-            rotation != VideoRotationMode.None ||
-            aspectRatio != VideoAspectRatioMode.Keep ||
-            motionBlur != VideoMotionBlurMode.Off
-}
-
-data class AudioAdvancedOptions(
-    val reverse: Boolean = false,
-    val fadeInSeconds: Float? = null,
-    val fadeOutSeconds: Float? = null,
-    val volume: AudioVolumeMode = AudioVolumeMode.Original,
-    val echo: AudioEchoMode = AudioEchoMode.Off,
-    val noiseReduction: AudioNoiseReductionMode = AudioNoiseReductionMode.Off
-) {
-    val hasEnabledEffects: Boolean
-        get() = reverse ||
-            fadeInSeconds != null ||
-            fadeOutSeconds != null ||
-            volume != AudioVolumeMode.Original ||
-            echo != AudioEchoMode.Off ||
-            noiseReduction != AudioNoiseReductionMode.Off
-}
-
-enum class VideoMirrorMode {
-    Off,
-    Horizontal,
-    Vertical,
-    Both
-}
-
-enum class VideoRotationMode {
-    None,
-    Clockwise90,
-    CounterClockwise90,
-    Rotate180
-}
-
-enum class VideoAspectRatioMode {
-    Keep,
-    Fit16By9,
-    Fit9By16,
-    Fit1By1,
-    Crop16By9,
-    Crop9By16,
-    Crop1By1
-}
-
-enum class VideoMotionBlurMode {
-    Off,
-    Subtle,
-    Standard,
-    Heavy
-}
-
-enum class AudioVolumeMode {
-    Original,
-    Mute,
-    Half,
-    OneAndHalf,
-    Double
-}
-
-enum class AudioEchoMode {
-    Off,
-    Light,
-    Room
-}
-
-enum class AudioNoiseReductionMode {
-    Off,
-    Light,
-    Standard
 }
 
 enum class ImageSuperResolutionMode(val scale: Int) {
@@ -412,7 +262,8 @@ data class ConversionTaskState(
     val outputDirectoryUri: Uri? = null,
     val outputMimeType: String? = null,
     val outputInfo: FileBasicInfo? = null,
-    val noticeMessage: LocalizedText? = null
+    val noticeMessage: LocalizedText? = null,
+    val diagnostic: String? = null
 )
 
 enum class ConversionTaskStatus {
@@ -454,6 +305,18 @@ object ConversionTaskStore {
 
     fun showMessage(message: LocalizedText) {
         summaryMessage.value = message
+    }
+
+    // A completed output belongs to the settings used to create it. Editing a
+    // single card must not invalidate share actions for the rest of the batch.
+    internal fun discardPreviousResult(fileId: String) {
+        if (isRunning.value) return
+        val index = tasks.indexOfFirst { it.fileId == fileId }
+        if (index >= 0) {
+            tasks.removeAt(index)
+            inputs.removeAt(index)
+        }
+        summaryMessage.value = tasks.lastOrNull { it.status == ConversionTaskStatus.Failed }?.message
     }
 
     fun taskCount(): Int = tasks.size
@@ -520,11 +383,12 @@ object ConversionTaskStore {
         }
     }
 
-    fun markFailed(index: Int, message: LocalizedText) {
+    fun markFailed(index: Int, message: LocalizedText, diagnostic: String? = null) {
         updateTask(index) { task ->
             task.copy(
                 status = ConversionTaskStatus.Failed,
-                message = message
+                message = message,
+                diagnostic = diagnostic
             )
         }
         summaryMessage.value = message

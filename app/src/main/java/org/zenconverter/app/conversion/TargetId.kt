@@ -32,7 +32,8 @@ enum class TargetId(val key: String) {
     Srt("SRT"),
     Vtt("VTT"),
     Lrc("LRC"),
-    Ass("ASS");
+    Ass("ASS"),
+    CustomFfmpeg("custom_ffmpeg");
 
     val isContactSheet: Boolean
         get() = this == ContactSheetJpg || this == ContactSheetPng

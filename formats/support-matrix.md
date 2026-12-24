@@ -122,6 +122,25 @@ as supported until it has a tested path, sample files, and failure behavior.
 
 ## Current FFmpeg Compatibility Limits
 
+### Custom commands
+
+- The [command editor](../docs/testing-ffmpeg-parameters.md) starts from the
+  options for MP4, MKV, MOV, WebM, MP3, M4A, WAV, FLAC, WMA and Opus, including
+  video-to-audio tasks and optical flow. It is experimental. Named templates
+  keep the entire command, including trim times. Batch edits skip active drafts.
+- An edited command controls its own stream maps, codec options, filters, tags
+  and local output formats. Explicit `-c copy`, complex graphs, extra picked
+  inputs and multiple outputs are supported. The installed FFmpeg build
+  determines which combinations work. Examples tested on arm64 include Ogg,
+  ADTS AAC, MPEG-TS, NUT, AVI, a single JPEG frame and a short GIF. These do
+  not expand the list of guaranteed preset targets. This AAR has no AV1 encoder.
+- File operands bind to selected documents and app-managed outputs. Shell
+  pipelines, network destinations, manifests and numbered sequences are outside
+  this workflow. Merge groups, multi-point splits, RIFE, contact sheets and
+  dedicated animated GIF/WebP presets keep their own controls.
+
+### Default options and engine
+
 - The FFmpeg path uses the local self-built
   `app/libs/ffmpeg-kit-next-7.1.0.aar`, built from
   `arthenica/ffmpeg-kit-next` tag `v7.1.0`, commit
@@ -130,7 +149,7 @@ as supported until it has a tested path, sample files, and failure behavior.
   The AAR contains only `arm64-v8a` native libraries. The exact rebuild command
   for this replacement binary still needs to be recorded before a tagged
   release.
-- Video compatibility output is true re-encoding, not stream-copy remux:
+- Default video compatibility output re-encodes the selected streams with
   `-map 0:v:0 -map 0:a:0? -sn -dn -c:v libx264|libx265|libvpx-vp9|libvpx -c:a aac|libopus`.
   MP4 output writes `-f mp4` plus `+faststart`; MKV output writes
   `-f matroska`; MOV output writes `-f mov` plus `+faststart`; WEBM output writes

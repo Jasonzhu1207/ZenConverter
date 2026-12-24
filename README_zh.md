@@ -65,6 +65,7 @@ ZenConverter 想做的是一个本地优先的 Android 转换器：
 | 视频拼图 | 稳定 | 从整段视频或裁剪范围内均匀取帧，生成 JPG / PNG 拼图。可以用预设，也能自己调行列、尺寸、间距、填充方式、背景（PNG 可透明）、信息头、水印和时间戳。上限 100 帧、约 3200 万像素。 |
 | 音频提取与互转 | 稳定 | 从视频提取音频，或在 MP3 / M4A / WAV / FLAC / WMA / OPUS 之间互转，全部由 FFmpeg 重新编码。MP3 支持固定码率或 VBR（V0/V2/V4/V6）。转成 MP3、Opus、FLAC 时保留歌曲信息、封面和内嵌歌词，写入后会回读校验。 |
 | 音视频高级处理 | 稳定 | 视频：倒放（限短视频）、淡入淡出、镜像、旋转、画幅适配/裁剪、运动模糊。音频：倒放、降噪（`afftdn`）、淡入淡出、音量/静音、回音。 |
+| [自定义 FFmpeg 命令](docs/testing-ffmpeg-parameters.md) | 实验性 | 从默认选项自动生成命令，也可直接粘贴完整命令或参数。支持流映射、复杂滤镜、多文件输入输出和本地模板。可用编码器取决于内置 FFmpeg。 |
 | 视频补帧 | Beta | 两种方式把帧率翻倍。光流补帧（FFmpeg `minterpolate`）完全离线、无需下载，最高 1080p。RIFE AI 补帧（NCNN + Vulkan）需先下载模型，不同手机 GPU 表现差异较大，目前仍是实验性功能。 |
 | 图片转换 | 稳定 | 输入：JPG / JPEG / JFIF / JPE、PNG、WEBP、GIF、HEIC / HEIF、ICO。输出：JPG / JFIF / PNG / WEBP / ICO / PDF。HEIC 取决于设备解码器。GIF 可转首帧或拆帧到文件夹。不保留元数据和动画时序。 |
 | 图片超分辨率 | 稳定 | 双线性 2× / 3× / 4×，或 Real-ESRGAN 4× AI 模型（通用、高画质、动漫），通过 NCNN + Vulkan 在 GPU 上运行。模型按需下载并校验 SHA-256，大图分块处理。 |

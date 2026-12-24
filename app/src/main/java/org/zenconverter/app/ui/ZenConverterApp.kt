@@ -49,6 +49,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.text.KeyboardOptions
@@ -86,6 +87,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image as BrandImage
 import androidx.compose.material.icons.Icons
@@ -215,6 +217,7 @@ import org.zenconverter.app.conversion.MarkdownPageSize
 import org.zenconverter.app.conversion.MediaTrimRange
 import org.zenconverter.app.conversion.Mp3BitrateMode
 import org.zenconverter.app.conversion.DEFAULT_MP3_VBR_QUALITY
+import org.zenconverter.app.conversion.FfmpegDraft
 import org.zenconverter.app.conversion.PdfCompressionPreset
 import org.zenconverter.app.conversion.PdfExportOptions
 import org.zenconverter.app.conversion.PdfImagePageMode
@@ -433,8 +436,12 @@ data class QueuedFile(
     val gifFrameMode: GifFrameExportMode = GifFrameExportMode.FirstFrame,
     val pdfSecurityOptions: PdfSecurityOptions = PdfSecurityOptions(),
     val pdfPasswords: List<String?> = emptyList(),
-    val contactSheetOptions: VideoContactSheetOptions = VideoContactSheetOptions()
-)
+    val contactSheetOptions: VideoContactSheetOptions = VideoContactSheetOptions(),
+    val parameterDraft: FfmpegDraft? = null,
+    val parameterFiles: Map<String, Uri> = emptyMap()
+) {
+    val customDraft get() = parameterDraft?.takeIf { it.active }
+}
 
 data class PdfPasswordPrompt(
     val displayName: String
@@ -884,7 +891,7 @@ private const val PDF_PAGE_MODE_ORIGINAL_RATIO = "Original ratio"
 private val PDF_PAGE_MODE_OPTIONS = listOf(
     PDF_PAGE_MODE_A4_FIT,
     PDF_PAGE_MODE_ORIGINAL_RATIO
-)
+)     
 
 private const val PDF_RENDER_QUALITY_LOW = "Low resolution"
 private const val PDF_RENDER_QUALITY_BALANCED = "Balanced"
@@ -1368,17 +1375,26 @@ private fun ZenConverterContent(
 
                         if (shouldShowBatchSettingsPanel(queuedFiles, canEdit = !isConversionRunning)) {
                             item(key = "batch-settings") {
-                                BatchSettingsPanel(
-                                    texts = texts,
-                                    files = queuedFiles,
-                                    supportedVideoMimeTypes = supportedVideoMimeTypes,
-                                    availableAiModels = availableAiModels,
-                                    isRifeModelDownloaded = isRifeModelDownloaded,
-                                    openMenuId = openMenuId,
-                                    onOpenMenuChange = { openMenuId = it },
-                                    onPickMarkdownAssetsFolder = onPickMarkdownAssetsFolder,
-                                    onUpdateFiles = onUpdateQueuedFiles
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (queuedFiles.any { it.customDraft != null }) {
+                                        Text(
+                                            stringResource(R.string.params_batch_skip),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    BatchSettingsPanel(
+                                        texts = texts,
+                                        files = queuedFiles.filter { it.customDraft == null },
+                                        supportedVideoMimeTypes = supportedVideoMimeTypes,
+                                        availableAiModels = availableAiModels,
+                                        isRifeModelDownloaded = isRifeModelDownloaded,
+                                        openMenuId = openMenuId,
+                                        onOpenMenuChange = { openMenuId = it },
+                                        onPickMarkdownAssetsFolder = onPickMarkdownAssetsFolder,
+                                        onUpdateFiles = onUpdateQueuedFiles
+                                    )
+                                }
                             }
                         }
                         if (shouldShowPdfMergeGroupsPanel(queuedFiles, pdfMergeGroups, canEdit = !isConversionRunning)) {
@@ -2889,7 +2905,7 @@ private fun shouldShowBatchSettingsPanel(
     canEdit: Boolean
 ): Boolean {
     if (!canEdit || files.size < 2) return false
-    return files
+    return files.filter { it.customDraft == null }
         .groupBy { it.sourceCategory }
         .any { (category, list) -> list.size > 1 && targetsForSourceCategory(category).isNotEmpty() }
 }
@@ -4322,7 +4338,7 @@ private fun mergeableVideoFilesFor(
 ): List<QueuedFile> {
     val groupedIds = groups.flatMap { it.memberFileIds }.toSet()
     return files.filter { file ->
-        file.category == FileCategory.Video && file.id !in groupedIds
+        file.category == FileCategory.Video && file.customDraft == null && file.id !in groupedIds
     }
 }
 
@@ -5461,13 +5477,13 @@ private fun TrimModeToggle(
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        TrimModeChip(
+        ModeChip(
             text = texts.trimQuick,
             selected = selected == TrimInputMode.Quick,
             onClick = { onSelected(TrimInputMode.Quick) },
             modifier = Modifier.weight(1f)
         )
-        TrimModeChip(
+        ModeChip(
             text = texts.trimPrecise,
             selected = selected == TrimInputMode.Precise,
             onClick = { onSelected(TrimInputMode.Precise) },
@@ -5477,7 +5493,7 @@ private fun TrimModeToggle(
 }
 
 @Composable
-private fun TrimModeChip(
+internal fun ModeChip(
     text: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -5489,7 +5505,7 @@ private fun TrimModeChip(
             .background(
                 if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
             )
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .padding(vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -6605,13 +6621,13 @@ private fun PdfSplitModeToggle(
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        TrimModeChip(
+        ModeChip(
             text = texts.pdfSplitModeCustom,
             selected = isCustomSelected,
             onClick = onSelectCustom,
             modifier = Modifier.weight(1f)
         )
-        TrimModeChip(
+        ModeChip(
             text = texts.pdfSplitModeEveryPage,
             selected = isEveryPageSelected,
             onClick = onSelectEveryPage,
@@ -7568,7 +7584,12 @@ private fun FileRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SmallTag(texts.categoryLabel(file.sourceCategory))
-                SmallTag(texts.toFormat(texts.optionValue(file.targetFormat)))
+                val command = file.customDraft?.parameters
+                if (command?.reportOnly == true) {
+                    SmallTag(stringResource(R.string.params_report))
+                } else {
+                    SmallTag(texts.toFormat(texts.optionValue(command?.outputLabel ?: file.targetFormat)))
+                }
                 SmallTag(texts.progressLabel(progress))
                 if (groupedInPdfMerge) {
                     SmallTag(texts.pdfMergeMember)
@@ -7585,7 +7606,23 @@ private fun FileRow(
                 )
             }
         }
-        if (canEdit) {
+        file.customDraft?.takeUnless { canEdit && optionsExpanded }?.let { draft ->
+            if (draft.error == null) {
+                SmallTag(stringResource(R.string.params_custom))
+            } else {
+                Text(texts.taskMessage(draft.error.messageText()), color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (canEdit && optionsExpanded && (file.category == FileCategory.Video || file.category == FileCategory.Audio)) {
+            FfmpegParameterEditor(file, groupedInVideoMerge, texts, onPickSource = { name, uri ->
+                onUpdateFile(file.copy(parameterFiles = file.parameterFiles + (name to uri)))
+            }) { draft ->
+                onOpenMenuChange(null)
+                onUpdateFile(file.copy(parameterDraft = draft))
+            }
+        }
+        if (canEdit && file.customDraft == null) {
             val targets = targetsForQueuedFile(file)
             val subcategories = remember(file.id, file.targetOptions, file.sourceCategory) {
                 buildTargetSubcategories(targets, texts)
@@ -7668,29 +7705,33 @@ private fun FileRow(
                     )
                 }
             }
+        }
+        if (canEdit && file.customDraft == null) {
             AnimatedVisibility(
                 visible = optionsExpanded,
                 enter = ZenAnimations.DropdownEnter,
                 exit = ZenAnimations.DropdownExit
             ) {
-                QueuedFileOptionsPanel(
-                    texts = texts,
-                    file = file,
-                    selectedTarget = selectedTarget,
-                    supportedVideoMimeTypes = supportedVideoMimeTypes,
-                    availableAiModels = availableAiModels,
-                    isRifeModelDownloaded = isRifeModelDownloaded,
-                    videoAdvancedExpanded = videoAdvancedExpanded,
-                    audioAdvancedExpanded = audioAdvancedExpanded,
-                    trimInputMode = trimInputMode,
-                    openMenuId = openMenuId,
-                    onOpenMenuChange = onOpenMenuChange,
-                    onTrimInputModeChange = { trimInputMode = it },
-                    onVideoAdvancedExpandedChange = { videoAdvancedExpanded = it },
-                    onAudioAdvancedExpandedChange = { audioAdvancedExpanded = it },
-                    onPickMarkdownAssetsFolder = onPickMarkdownAssetsFolder,
-                    onUpdateFile = onUpdateFile
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QueuedFileOptionsPanel(
+                        texts = texts,
+                        file = file,
+                        selectedTarget = selectedTarget,
+                        supportedVideoMimeTypes = supportedVideoMimeTypes,
+                        availableAiModels = availableAiModels,
+                        isRifeModelDownloaded = isRifeModelDownloaded,
+                        videoAdvancedExpanded = videoAdvancedExpanded,
+                        audioAdvancedExpanded = audioAdvancedExpanded,
+                        trimInputMode = trimInputMode,
+                        openMenuId = openMenuId,
+                        onOpenMenuChange = onOpenMenuChange,
+                        onTrimInputModeChange = { trimInputMode = it },
+                        onVideoAdvancedExpandedChange = { videoAdvancedExpanded = it },
+                        onAudioAdvancedExpandedChange = { audioAdvancedExpanded = it },
+                        onPickMarkdownAssetsFolder = onPickMarkdownAssetsFolder,
+                        onUpdateFile = onUpdateFile
+                    )
+                }
             }
         }
         if (progress?.status == TaskProgressStatus.Completed && progress.outputInfo != null) {
@@ -7699,16 +7740,27 @@ private fun FileRow(
             )
         }
         if (progress?.status == TaskProgressStatus.Completed && progress.noticeMessage != null) {
-            ResultNoticeLine(
-                text = texts.taskMessage(progress.noticeMessage)
-            )
+            if (file.customDraft?.parameters?.reportOnly == true) {
+                SelectionContainer {
+                    Text(
+                        text = texts.taskMessage(progress.noticeMessage),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            } else {
+                ResultNoticeLine(text = texts.taskMessage(progress.noticeMessage))
+            }
         }
         if (progress?.status == TaskProgressStatus.Failed) {
-            Text(
-                text = texts.taskMessage(progress.message),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            SelectionContainer {
+                Text(
+                    text = texts.taskMessage(progress.message),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -9946,6 +9998,11 @@ private fun formatResultInfoLine(
     outputInfo: FileBasicInfo,
     texts: UiText
 ): String {
+    val command = file.customDraft?.parameters
+    if (command != null && (command.outputs.size > 1 || command.extraInputs.isNotEmpty() || command.inputCount == 0)) {
+        // An aggregate of several files cannot be compared with just the primary input.
+        return fileInfoParts(outputInfo, texts).joinToString(" · ")
+    }
     val inputInfo = file.inputInfo
     val formatChange = formatChangeLabel(inputInfo, outputInfo)
     val inputSizeBytes = inputInfo?.sizeBytes ?: file.sizeBytes
@@ -9980,7 +10037,7 @@ private fun shouldShowVideoOutputLargerHint(
 ): Boolean {
     val inputSize = inputSizeBytes?.takeIf { it > 0L } ?: return false
     val outputSize = outputSizeBytes?.takeIf { it > 0L } ?: return false
-    return file.category == FileCategory.Video &&
+    return file.category == FileCategory.Video && file.customDraft?.modified != true &&
         !file.targetFormat.equals("GIF", ignoreCase = true) &&
         !file.targetFormat.equals("WEBP", ignoreCase = true) &&
         outputSize > inputSize
@@ -10031,7 +10088,10 @@ private fun formatSizeChangeLabel(
     val outputSize = formatBytes(outputSizeBytes, texts)
     val inputSize = inputSizeBytes?.takeIf { it > 0L } ?: return outputSize
     val percent = ((outputSizeBytes - inputSize).toDouble() / inputSize.toDouble()) * 100.0
-    return texts.text(R.string.format_detail_parenthesized, outputSize, String.format(texts.locale, "%+.0f%%", percent))
+    // Do not round a nonempty export down to an apparent 100% reduction.
+    if (outputSizeBytes > 0 && percent <= -99.95) return outputSize
+    val precision = if (percent <= -99.5) "%+.1f%%" else "%+.0f%%"
+    return texts.text(R.string.format_detail_parenthesized, outputSize, String.format(texts.locale, precision, percent))
 }
 
 private fun formatDurationMs(durationMs: Long, texts: UiText): String {
