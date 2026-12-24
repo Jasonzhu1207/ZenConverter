@@ -89,6 +89,7 @@ import org.zenconverter.app.ui.PdfMergeGroup
 import org.zenconverter.app.ui.PdfMergeType
 import org.zenconverter.app.ui.QueuedFile
 import org.zenconverter.app.ui.messageText
+import org.zenconverter.app.ui.supportsMetadataPreservation
 import org.zenconverter.app.ui.TaskProgress
 import org.zenconverter.app.ui.TaskProgressStatus
 import org.zenconverter.app.ui.TargetFormat
@@ -1199,6 +1200,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildConversionInputs(outputDestination: OutputDestination): List<ConversionTaskInput> {
+        // Snapshot the choice once. Each job reads metadata from its own source.
+        val preserveMetadata = AppPreferences.preserveMetadata(this)
         sanitizePdfMergeGroups()
         sanitizeVideoMergeGroups()
         val activePdfGroups = pdfMergeGroups
@@ -1229,10 +1232,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 val videoGroup = videoGroupByFirstMemberId[file.id]
                 if (videoGroup != null) {
-                    add(videoGroup.first.toConversionTaskInput(videoGroup.second, outputDestination))
+                    add(videoGroup.first.toConversionTaskInput(videoGroup.second, outputDestination, preserveMetadata))
                 }
                 if (file.id !in allGroupedIds) {
-                    add(file.toConversionTaskInput(outputDestination))
+                    add(file.toConversionTaskInput(outputDestination, preserveMetadata))
                 }
             }
         }
@@ -2311,7 +2314,8 @@ private fun QueuedFile.toSelectedDocument(): SelectedDocument {
 }
 
 private fun QueuedFile.toConversionTaskInput(
-    outputDestination: OutputDestination
+    outputDestination: OutputDestination,
+    preserveMetadata: Boolean
 ): ConversionTaskInput {
     // The untouched preset retains the normal metadata/cover verification pipeline.
     // Once edited, the command alone controls maps, tags, trim and encoding.
@@ -2333,6 +2337,7 @@ private fun QueuedFile.toConversionTaskInput(
         videoOptions = if (custom == null) videoOptions else VideoExportOptions(),
         audioOptions = if (custom == null) audioOptions else AudioExportOptions(),
         customParameters = custom,
+        preserveMetadata = preserveMetadata && supportsMetadataPreservation(),
         imageOptions = imageOptions,
         pdfOptions = pdfOptions,
         markdownOptions = markdownOptions,
@@ -2439,7 +2444,8 @@ private fun List<QueuedFile>.toMergedPdfInput(
 
 private fun VideoMergeGroup.toConversionTaskInput(
     members: List<QueuedFile>,
-    outputDestination: OutputDestination
+    outputDestination: OutputDestination,
+    preserveMetadata: Boolean
 ): ConversionTaskInput {
     val first = members.first()
     val totalSize = members.mapNotNull { it.sizeBytes }
@@ -2458,6 +2464,7 @@ private fun VideoMergeGroup.toConversionTaskInput(
         displayName = "${members.size} videos",
         mimeType = first.mimeType ?: "video/*",
         category = ConversionMediaCategory.Video,
+        preserveMetadata = preserveMetadata,
         targetFormat = targetFormat,
         outputDestination = outputDestination,
         videoOptions = videoOptions,

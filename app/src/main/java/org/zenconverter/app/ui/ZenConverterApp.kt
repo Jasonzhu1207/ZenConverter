@@ -50,6 +50,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.text.KeyboardOptions
@@ -1215,6 +1216,9 @@ private fun ZenConverterContent(
     var actionBarPosition by remember(context) {
         mutableStateOf(AppPreferences.actionBarPosition(context))
     }
+    var preserveMetadata by remember(context) {
+        mutableStateOf(AppPreferences.preserveMetadata(context))
+    }
     val updateContext = context.applicationContext
     val updateScope = rememberCoroutineScope()
     val updateState = remember(updateContext, updateScope) {
@@ -1464,6 +1468,18 @@ private fun ZenConverterContent(
                                     texts = texts,
                                     fileCount = queuedFiles.size
                                 )
+                            }
+                            if (queuedFiles.any { it.supportsMetadataPreservation() }) {
+                                item(key = "preserve-metadata") {
+                                    OptionSwitchRow(
+                                        label = stringResource(R.string.ui_preserve_metadata),
+                                        checked = preserveMetadata,
+                                        enabled = !isConversionRunning
+                                    ) { enabled ->
+                                        preserveMetadata = enabled
+                                        AppPreferences.setPreserveMetadata(context, enabled)
+                                    }
+                                }
                             }
                         }
 
@@ -4807,6 +4823,10 @@ private fun VideoMergeMemberRow(
     }
 }
 
+internal fun QueuedFile.supportsMetadataPreservation(): Boolean =
+    customDraft?.modified != true &&
+        (category == FileCategory.Video || category == FileCategory.Audio || category == FileCategory.Image)
+
 @Composable
 private fun QueueHeader(
     texts: UiText,
@@ -5962,7 +5982,7 @@ private fun VideoAdvancedOptionsPanel(
         expanded = state.expanded,
         onExpandedChange = onExpandedChange
     ) {
-        AdvancedSwitchRow(
+        OptionSwitchRow(
             label = texts.reverseLabel(),
             checked = state.reverse,
             onCheckedChange = onReverseChange
@@ -6059,7 +6079,7 @@ private fun AudioAdvancedOptionsPanel(
         expanded = state.expanded,
         onExpandedChange = onExpandedChange
     ) {
-        AdvancedSwitchRow(
+        OptionSwitchRow(
             label = texts.reverseLabel(),
             checked = state.reverse,
             onCheckedChange = onReverseChange
@@ -6125,9 +6145,10 @@ private fun AudioAdvancedOptionsPanel(
 }
 
 @Composable
-private fun AdvancedSwitchRow(
+private fun OptionSwitchRow(
     label: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -6140,7 +6161,7 @@ private fun AdvancedSwitchRow(
                 MaterialTheme.colorScheme.primary.copy(alpha = if (checked) 0.22f else 0.08f),
                 RoundedCornerShape(8.dp)
             )
-            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -6149,13 +6170,12 @@ private fun AdvancedSwitchRow(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
         Spacer(modifier = Modifier.width(12.dp))
         Switch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = null,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = MaterialTheme.colorScheme.onPrimary,

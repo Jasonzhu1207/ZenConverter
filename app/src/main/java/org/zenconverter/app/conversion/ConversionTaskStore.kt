@@ -27,7 +27,8 @@ data class ConversionTaskInput(
     val gifFrameMode: GifFrameExportMode = GifFrameExportMode.FirstFrame,
     val pdfPasswords: List<String?> = emptyList(),
     val contactSheetOptions: VideoContactSheetOptions = VideoContactSheetOptions(),
-    val customParameters: FfmpegParameters? = null
+    val customParameters: FfmpegParameters? = null,
+    val preserveMetadata: Boolean = false
 )
 
 data class VideoContactSheetOptions(

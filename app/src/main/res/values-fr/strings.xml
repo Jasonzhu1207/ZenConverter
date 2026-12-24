@@ -617,6 +617,7 @@
     <string name="ui_processing">Traitement</string>
     <string name="ui_quality">Qualité</string>
     <string name="ui_queue">Tâches de conversion</string>
+    <string name="ui_preserve_metadata">Conserver les métadonnées si possible</string>
     <string name="ui_remove">Retirer</string>
     <string name="ui_remove_merge_group">Retirer la fusion</string>
     <string name="ui_render_quality">Qualité du rendu</string>

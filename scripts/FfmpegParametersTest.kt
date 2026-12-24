@@ -63,6 +63,53 @@ private fun checkTargets() {
     }
 }
 
+private fun checkVideoMetadata() {
+    val gui = guiParameters(TargetId.Mp4, VideoExportOptions(), AudioExportOptions(), 20_000, null)
+    val normal = gui.arguments()
+    check("-map_metadata" !in normal && "-metadata" !in normal && "+use_metadata_tags" !in normal)
+
+    val title = "夏の景色 -map_metadata -1 = sample"
+    val common = listOf("title" to title, "creation_time" to "2021-07-09T23:14:59.000000Z")
+    val source = VideoMetadata(common, emptyList()) { error("Valid source time must win") }
+    val kept = gui.arguments { source.appendTo(it, TargetId.Mp4) }
+    check(kept.windowed(2).contains(listOf("-map_metadata", "0")))
+    check("creation_time=2021-07-09T23:14:59Z" in kept)
+    check("+faststart" in kept && "+use_metadata_tags" !in kept)
+    check(gui.arguments() == normal)
+
+    val extended = VideoMetadata(
+        listOf(
+            "title" to title, "major_brand" to "qt", "rotate" to "90", "duration" to "123",
+            "creation_time" to "invalid", "com.apple.quicktime.creationdate" to "2019-05-03T04:05:06.123+0800",
+            "com.apple.quicktime.location.ISO6709" to "+12.3456+023.4567/", "bad=tag" to "skip"
+        ),
+        listOf("creation_time" to "2022-02-03T04:05:06Z")
+    ) { null }
+    val args = gui.arguments { extended.appendTo(it, TargetId.Mp4) }
+    check("+use_metadata_tags" in args && "+faststart" in args && "location=+12.3456+023.4567/" in args)
+    check("creation_time=2019-05-02T20:05:06.123Z" in args)
+    check("major_brand=" in args && "rotate=" in args && "duration=" in args)
+    val frames = buildList { extended.appendTo(this, TargetId.Mkv, fromFrames = true) }
+    check("-map_metadata" !in frames && "-movflags" !in frames)
+    check(frames.windowed(2).contains(listOf("-metadata", "title=$title")))
+    check(frames.none { it.startsWith("bad=") || it.startsWith("rotate=") || it.startsWith("major_brand=") })
+    check("creation_time=2019-05-02T20:05:06.123Z" in frames)
+
+    fun date(raw: String, stream: String? = null, indexed: Long? = null): String? {
+        val metadata = VideoMetadata(
+            listOf("CREATION_TIME" to raw),
+            listOfNotNull(stream?.let { "creation_time" to it })
+        ) { indexed }
+        return buildList { metadata.appendTo(this, TargetId.Webm) }.singleOrNull { it.startsWith("creation_time=") }
+    }
+    check(date("2022-10-06 20:07:08-04:00") == "creation_time=2022-10-07T00:07:08Z")
+    check(date("2023-02-29T12:00:00Z", "2017-12-31T11:22:33Z") == "creation_time=2017-12-31T11:22:33Z")
+    check(date("2020", indexed = 1521011366000L) == "creation_time=2018-03-14T07:09:26Z")
+    check(date("2018-03-14T07:09:26") == "creation_time=")
+    val bare = VideoMetadata(emptyList(), emptyList()) { null }
+    check(buildList { bare.appendTo(this, TargetId.Mp4) } == listOf("-map_metadata", "0"))
+}
+
 private fun checkEditing() {
     val video = VideoExportOptions(maxFrameRate = 30, trimRange = range)
     val audio = AudioExportOptions(audioBitrate = 192000)
@@ -270,6 +317,7 @@ private fun checkTemplates() {
 fun main() {
     Locale.setDefault(Locale.FRANCE)
     checkTargets()
+    checkVideoMetadata()
     checkEditing()
     checkNativeSyntax()
     checkFiles()
@@ -277,5 +325,5 @@ fun main() {
     checkValidation()
     checkReverseSize()
     checkTemplates()
-    println("Passed $roundTrips preset round trips, command syntax, files, reports, editing, formats, reverse estimates and templates.")
+    println("Passed $roundTrips preset round trips, video metadata, command syntax, files, reports, editing, formats, reverse estimates and templates.")
 }

@@ -27,7 +27,7 @@ as supported until it has a tested path, sample files, and failure behavior.
 | MKV / MOV / WEBM / AVI / 3GP / 3GPP / TS / MTS | MP4 | Stable | FFmpeg compatible | Re-encodes the first video track to H.264 or H.265 and audio to AAC in MP4. Manual mode exposes codec, bitrate, short-side resolution cap, max frame-rate, audio options, and advanced filters. Fixed compression presets own the video codec/CRF/preset/resolution/frame-rate strategy and AAC audio bitrate. Subtitles, attachments, and extra tracks are not copied. |
 | Multiple Videos (MP4 / MKV / MOV / WEBM / AVI / etc.) | MP4 / MKV / MOV / WEBM | Stable | FFmpeg compatible | Video merge path. Concatenates multiple selected video files in order using FFmpeg `filter_complex concat`. Normalizes varying resolutions with aspect-ratio letterboxing/pillarboxing (`scale+pad`) to the reference video size (or chosen resolution limit), normalizes audio (48kHz stereo Opus for WebM, 44.1kHz stereo AAC for MP4/MKV/MOV), and handles audio-less source clips with silent audio tracks. Supports compression presets and resolution/codec options. |
 | MP3 / M4A / AAC / FLAC / WAV / WMA / OGG / OPUS | MP3 / M4A / WAV / FLAC / WMA / OPUS | Stable | FFmpeg compatibility + container metadata verification | Common audio conversion path. MP3 uses `libmp3lame`; M4A uses AAC; WAV uses PCM; FLAC uses FLAC; WMA uses WMA v2 in ASF/WMA; OPUS uses `libopus` in Ogg. Start/end-second trimming can limit the exported range. MP3 offers CBR bitrate choices or VBR quality presets V0/V2/V4/V6; M4A/WMA/OPUS use selected bitrate when supported. Sample-rate, channel, reverse, fade, volume/mute, echo, and audio noise-reduction controls are applied when selected. For MP3, Opus, and FLAC, the first JPEG/PNG cover and common music fields plus ordinary embedded lyrics are verified in the native output container; MP3 lyrics are repaired to a real ID3 `USLT` frame, while Opus/FLAC may use one metadata-only `-c:a copy` remux if the first mux is incomplete. If supported metadata is present but cannot be verified, the task fails and retains a diagnostic. Multiple covers, private tags, external `.lrc`, timed lyric semantics, and WAV/WMA/M4A parity are outside this guarantee. Chapters are dropped for trims/splits. OPUS natively operates at 48 kHz (RFC 6716 / RFC 7845) and supports {48k, 24k, 16k, 12k, 8k}; non-Opus rates like 44.1 kHz are automatically resampled to 48 kHz. WAV/FLAC ignore bitrate. |
-| JPG / JPEG / JFIF / JPE / PNG / WEBP | JPG / JFIF / PNG / WEBP / ICO | Stable | Native Bitmap / Tencent NCNN Vulkan | Static image conversion through Android platform bitmap APIs. JFIF output is JPEG-encoded pixels with a `.jfif` extension. JPG/JFIF/WEBP quality presets are Original 100, High 95, Balanced 85, Small 60; WEBP also offers Android 11+ lossless output. ICO output is a multi-size PNG-in-ICO file. PNG is written as lossless output. Transparency is preserved for PNG/WEBP/ICO and flattened to white for JPG/JFIF. Metadata is not copied, though JPEG EXIF orientation is applied best-effort; animated WEBP is not preserved as animation. Optional super-resolution upscales raster outputs (JPG/JFIF/PNG/WEBP) before encoding: bilinear 2×/3×/4× (`createScaledBitmap`) and Real-ESRGAN 4× AI models (`realesr-general-x4v3` 4.65 MB compact and `RealESRGAN_x4plus` 63.9 MB high-quality) through Tencent NCNN with Vulkan GPU acceleration. The AI models are downloaded at runtime from an R2 direct link and SHA-256 verified; they are slower and do not preserve transparency. While a scale is active it forces original quality and hides GIF frame splitting. Output pixel budget scales with device RAM (32 MP per GiB, 64 MP minimum, 512 MP maximum). |
+| JPG / JPEG / JFIF / JPE / PNG / WEBP | JPG / JFIF / PNG / WEBP / ICO | Stable | Native Bitmap / Tencent NCNN Vulkan | Static image conversion through Android platform bitmap APIs. JFIF output is JPEG-encoded pixels with a `.jfif` extension. JPG/JFIF/WEBP quality presets are Original 100, High 95, Balanced 85, Small 60; WEBP also offers Android 11+ lossless output. ICO output is a multi-size PNG-in-ICO file. PNG is written as lossless output. Transparency is preserved for PNG/WEBP/ICO and flattened to white for JPG/JFIF. Optional EXIF and XMP transfer applies to JPG/JFIF/PNG/WEBP. Animated WEBP is decoded as a still image. Optional super-resolution upscales raster outputs (JPG/JFIF/PNG/WEBP) before encoding: bilinear 2×/3×/4× (`createScaledBitmap`) and Real-ESRGAN 4× AI models (`realesr-general-x4v3` 4.65 MB compact and `RealESRGAN_x4plus` 63.9 MB high-quality) through Tencent NCNN with Vulkan GPU acceleration. The AI models are downloaded at runtime from an R2 direct link and SHA-256 verified; they are slower and do not preserve transparency. While a scale is active it forces original quality and hides GIF frame splitting. Output pixel budget scales with device RAM (32 MP per GiB, 64 MP minimum, 512 MP maximum). |
 | JPG / JPEG / JFIF / JPE | Inspect / clean / restore metadata | Stable | Native JPEG segment tool | Separate privacy tool, not a conversion task. It inspects common EXIF values and removable JPEG metadata segments, then can remove EXIF/XMP, IPTC/Photoshop, and comment segments in place without re-encoding pixels. JFIF, ICC, and Adobe display-related segments are preserved. Removed metadata is backed up in app-private data and can be restored only when the selected image's metadata-stripped core SHA-256 and dimensions match. |
 | HEIC / HEIF | Inspect metadata | Stable | ExifInterface / Platform decode | Separate privacy tool can inspect EXIF values (GPS coordinates, capture time, camera make/model, orientation, etc.) through Android platform ExifInterface. In-place metadata cleanup is not supported due to ISOBMFF container complexity and lack of platform writeback APIs. |
 | Video files | Inspect metadata | Stable | MediaMetadataRetriever | Separate privacy tool can display basic duration, size, resolution, frame-rate, and container bitrate metadata where Android exposes it. Video metadata cleanup is intentionally not connected in this milestone. |
@@ -248,14 +248,33 @@ as supported until it has a tested path, sample files, and failure behavior.
   covered MP3, M4A, WAV, FLAC, WMA, OPUS, and video audio extraction; an automated
   sample suite remains a future quality improvement.
 
+## Optional media metadata
+
+**Preserve metadata when possible** appears once below the conversion queue
+heading for media tasks. It starts off, remembers the last choice and applies
+to the next batch when Start is pressed. Turning it off keeps normal behavior,
+including automatic FFmpeg mapping and the audio checks above. Use the separate
+metadata safety tool for JPEG cleanup.
+
+- MP4, MOV, MKV and WebM carry compatible source tags and creation time where
+  available. Splits use their source. A merge uses the first clip in the chosen
+  order. RIFE uses the original video. Edited FFmpeg commands control their own
+  metadata and outputs.
+- Media exports try to restore the original file modification time. A provider
+  can decline timestamp changes. File creation time and gallery ordering depend
+  on the destination and the app reading the file.
+- Missing or incompatible optional tags do not block conversion. GPS and
+  device information can travel with the export when the source exposes them.
+  See the [device checks](../docs/testing-metadata-preservation.md).
+
 ## Current Native Image Limits
 
 - Image targets are intentionally limited to JPG, JFIF, PNG, WEBP, ICO, and PDF.
 - Image inputs are limited in the picker to JPG/JPEG/JFIF/JPE where providers
   expose them as JPEG images, PNG, WEBP, GIF, HEIC, HEIF, and ICO where
   providers expose ICO as an image MIME type.
-- The first image path uses Android platform bitmap decode/encode APIs and does
-  not add a third-party image dependency.
+- The image path uses the Android platform bitmap codecs and AndroidX
+  ExifInterface for optional metadata transfer.
 - JFIF output is JPEG-encoded pixels with a `.jfif` extension. It is not a
   separate codec from JPG/JPEG in this app.
 - JPG/JFIF/WEBP `Original` means quality value 100 in a platform re-encode. It
@@ -274,9 +293,11 @@ as supported until it has a tested path, sample files, and failure behavior.
   delay, and metadata are not preserved.
 - HEIC/HEIF input is best-effort platform decode. It may fail on devices whose
   Android image stack cannot decode the selected file.
-- EXIF, color profile metadata, and other container metadata are not copied in
-  this milestone. JPEG EXIF orientation is applied best-effort before writing
-  the output pixels.
+- Static JPG, JFIF, PNG and WebP exports can carry readable EXIF fields and
+  compatible XMP properties, including capture time, offset, GPS, camera,
+  exposure, author and copyright. Orientation is applied to the pixels and
+  the output stores its new dimensions. Old previews, private MakerNotes,
+  embedded motion photos and original color profiles are outside this transfer.
 - Extremely large images may be sampled down by the image memory guard before
   encoding to avoid foreground-service crashes.
 - Animated WEBP is not preserved as animation; this path should be treated as

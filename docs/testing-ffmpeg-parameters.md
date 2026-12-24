@@ -122,7 +122,7 @@ $java = "$studio/jbr/bin/java.exe"
 $kotlin = "$studio/plugins/Kotlin/kotlinc/lib"
 $json = "$studio/plugins/design-tools/lib/layoutlib.jar"
 $app = "app/src/main/java/org/zenconverter/app"
-$files = "TargetId", "MediaExportOptions", "FfmpegGuiOptions", "FfmpegParameters", "FfmpegParameterParser", "FfmpegDraft" |
+$files = "TargetId", "MediaExportOptions", "FfmpegGuiOptions", "FfmpegParameters", "FfmpegParameterParser", "FfmpegDraft", "VideoMetadata" |
     ForEach-Object { "$app/conversion/$_.kt" }
 $jar = Join-Path ([IO.Path]::GetTempPath()) "zen-parameter-checks.jar"
 & $java -cp "$kotlin/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -jvm-target 17 -classpath $json -d $jar @files "$app/settings/FfmpegTemplateStore.kt" "scripts/FfmpegParametersTest.kt"

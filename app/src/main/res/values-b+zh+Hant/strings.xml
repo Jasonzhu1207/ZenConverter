@@ -606,6 +606,7 @@
     <string name="ui_processing">處理中</string>
     <string name="ui_quality">品質</string>
     <string name="ui_queue">轉換任務</string>
+    <string name="ui_preserve_metadata">盡量保留中繼資料</string>
     <string name="ui_remove">移除</string>
     <string name="ui_remove_merge_group">移除合併</string>
     <string name="ui_render_quality">渲染品質</string>

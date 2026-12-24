@@ -33,6 +33,7 @@ object AppPreferences {
     private const val KEY_ACTION_BAR_POSITION = "action_bar_position"
     private const val KEY_LANGUAGE = "language"
     private const val KEY_USE_CUSTOM_OUTPUT = "use_custom_output"
+    private const val KEY_PRESERVE_METADATA = "preserve_metadata"
     private const val KEY_OUTPUT_DIRECTORY_URI = "output_directory_uri"
     private const val KEY_OUTPUT_DIRECTORY_LABEL = "output_directory_label"
 
@@ -95,6 +96,13 @@ object AppPreferences {
 
     fun usesCustomOutput(context: Context): Boolean =
         preferences(context).getBoolean(KEY_USE_CUSTOM_OUTPUT, false)
+
+    fun preserveMetadata(context: Context): Boolean =
+        preferences(context).getBoolean(KEY_PRESERVE_METADATA, false)
+
+    fun setPreserveMetadata(context: Context, enabled: Boolean) {
+        preferences(context).edit().putBoolean(KEY_PRESERVE_METADATA, enabled).apply()
+    }
 
     fun setUsesCustomOutput(context: Context, usesCustomOutput: Boolean) {
         preferences(context)

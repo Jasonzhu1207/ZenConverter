@@ -34,6 +34,17 @@ Before a dependency becomes core:
   Upstream: `https://developer.android.com/jetpack/androidx/releases/appcompat`;
   source: `https://android.googlesource.com/platform/frameworks/support/`.
 
+- [AndroidX ExifInterface](https://developer.android.com/jetpack/androidx/releases/exifinterface)
+  is pinned to `androidx.exifinterface:exifinterface:1.4.2`. AndroidX maintains
+  this library. The framework EXIF writer varies across Android versions,
+  particularly for PNG, WebP and time zone offsets. This library supplies
+  those features on older supported devices without adding native binaries.
+  The [Google Maven POM](https://dl.google.com/dl/android/maven2/androidx/exifinterface/exifinterface/1.4.2/exifinterface-1.4.2.pom)
+  declares Apache-2.0, compatible with inclusion in the AGPL-3.0-or-later app.
+  The Android Open Source Project retains its separate license and notices.
+  See the [source](https://android.googlesource.com/platform/frameworks/support/+/androidx-main/exifinterface/)
+  and [device checks](testing-metadata-preservation.md).
+
 - AndroidX Compose and AndroidX Material Icons Extended are Apache-2.0
   dependencies used for the native Android UI.
 

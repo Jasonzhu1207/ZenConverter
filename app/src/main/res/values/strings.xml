@@ -623,6 +623,7 @@
     <string name="ui_processing">Processing</string>
     <string name="ui_quality">Quality</string>
     <string name="ui_queue">Conversion tasks</string>
+    <string name="ui_preserve_metadata">Preserve metadata when possible</string>
     <string name="ui_remove">Remove</string>
     <string name="ui_remove_merge_group">Remove merge</string>
     <string name="ui_render_quality">Render quality</string>

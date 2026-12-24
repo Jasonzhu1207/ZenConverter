@@ -333,8 +333,8 @@ internal class GuiFfmpegOptions(
             } else add("-vn")
             addAll(listOf("-sn", "-dn", "-map_metadata", "0", "-map_metadata:s:a:0", "0:s:a:0"))
             addAll(listOf("-map_chapters", if (trimmed) "-1" else "0"))
-            addMetadata(this)
         }
+        addMetadata(this)
         for ((key, value) in options) {
             add(key)
             if (key != "-an") add(value)

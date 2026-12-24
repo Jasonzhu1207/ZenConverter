@@ -2641,6 +2641,8 @@ class ConversionService : Service() {
             requestedQuality,
             useWebpLossless
         )
+        val outputWidth = bitmapForOutput.width
+        val outputHeight = bitmapForOutput.height
 
         try {
             throwIfConversionCancelled()
@@ -2660,6 +2662,11 @@ class ConversionService : Service() {
                 workingBitmap.recycle()
             }
             decodedBitmap.recycle()
+        }
+        if (input.preserveMetadata) {
+            throwIfConversionCancelled()
+            ImageMetadata.preserve(contentResolver, input.inputUri, outputFile, outputWidth, outputHeight)
+            throwIfConversionCancelled()
         }
     }
 
@@ -4096,10 +4103,14 @@ class ConversionService : Service() {
         }
 
         val logTail = mutableListOf<String>()
+        val videoMetadata = if (input.preserveMetadata && input.category == ConversionMediaCategory.Video &&
+            !isVideoAnimatedImageOutput(input)
+        ) readVideoMetadata(input.inputUri) else null
         if (input.category == ConversionMediaCategory.Video && input.inputUris.size > 1) {
             return@withContext runFfmpegVideoMergeExport(
                 input = input,
                 tempFile = tempFile,
+                videoMetadata = videoMetadata,
                 logTail = logTail
             )
         }
@@ -4166,6 +4177,7 @@ class ConversionService : Service() {
             return@withContext runFfmpegVideoInterpolationExport(
                 input = input,
                 tempFile = tempFile,
+                videoMetadata = videoMetadata,
                 effectiveDurationMs = effectiveDurationMs,
                 trimWindow = trimWindow,
                 logTail = logTail
@@ -4319,6 +4331,7 @@ class ConversionService : Service() {
                         outputFile = partTempFile,
                         durationMs = segment.effectiveDurationMs,
                         trimWindow = segTrimWindow,
+                        videoMetadata = videoMetadata,
                         audioMetadata = audioMetadata
                     )
                     val segStartProgress = (i.toFloat() / segmentCount.toFloat()) * FFMPEG_MAX_PROGRESS_BEFORE_SAVE
@@ -4377,6 +4390,7 @@ class ConversionService : Service() {
                 outputFile = tempFile,
                 durationMs = effectiveDurationMs,
                 trimWindow = trimWindow,
+                videoMetadata = videoMetadata,
                 audioMetadata = audioMetadata
             )
             val result = executeFfmpeg(input, arguments, effectiveDurationMs, logTail, inputSource.label)
@@ -4439,6 +4453,7 @@ class ConversionService : Service() {
     private suspend fun runFfmpegVideoInterpolationExport(
         input: ConversionTaskInput,
         tempFile: File,
+        videoMetadata: VideoMetadata?,
         effectiveDurationMs: Long?,
         trimWindow: FfmpegTrimWindow,
         logTail: MutableList<String>
@@ -4617,6 +4632,7 @@ class ConversionService : Service() {
                 val audioCodec = if (isWebm) FFMPEG_OPUS_ENCODER else FFMPEG_AAC_ENCODER
                 encodeArgs.addAll(listOf("-i", tempAudioFile.absolutePath, "-c:a", audioCodec, "-b:a", "192k"))
             }
+            videoMetadata?.appendTo(encodeArgs, TargetId.fromKey(input.targetFormat), fromFrames = true)
             if (isWebm) {
                 encodeArgs.addAll(listOf(
                     "-c:v", FFMPEG_VIDEO_ENCODER_VP9,
@@ -4659,6 +4675,7 @@ class ConversionService : Service() {
     private suspend fun runFfmpegVideoMergeExport(
         input: ConversionTaskInput,
         tempFile: File,
+        videoMetadata: VideoMetadata?,
         logTail: MutableList<String>
     ): FfmpegRunResult {
         val inputUris = input.inputUris
@@ -4777,6 +4794,7 @@ class ConversionService : Service() {
                 }
                 add("-sn")
                 add("-dn")
+                videoMetadata?.appendTo(this, TargetId.fromKey(input.targetFormat))
                 if (!includeAudio) {
                     add("-an")
                 }
@@ -5617,6 +5635,21 @@ class ConversionService : Service() {
         val diagnostic: String? = null
     )
 
+    private fun readVideoMetadata(uri: Uri): VideoMetadata {
+        // Probing must not consume the SAF handle used by the subsequent encoder.
+        val tags = runCatching {
+            openFfmpegInputSource(uri)?.use { source ->
+                val info = FFprobeKit.getMediaInformation(source.path, FFMPEG_MEDIA_INFORMATION_PROBE_TIMEOUT_MS)
+                    .getMediaInformation() ?: return@use null
+                val video = info.getStreams()?.firstOrNull { it.getType().equals("video", true) }
+                info.getTags()?.metadataEntries().orEmpty() to video?.getTags()?.metadataEntries().orEmpty()
+            }
+        }.getOrNull()
+        return VideoMetadata(tags?.first.orEmpty(), tags?.second.orEmpty()) {
+            MediaFileTimes.takenMillis(contentResolver, uri)
+        }
+    }
+
     private suspend fun prepareAudioMetadataFor(input: ConversionTaskInput): AudioMetadataPreparation {
         if (input.category != ConversionMediaCategory.Audio) return AudioMetadataPreparation()
         val strict = audioTargetExtensionFor(input.targetFormat) in setOf("mp3", "opus", "flac")
@@ -5828,6 +5861,7 @@ class ConversionService : Service() {
         outputFile: File,
         durationMs: Long?,
         trimWindow: FfmpegTrimWindow,
+        videoMetadata: VideoMetadata?,
         audioMetadata: AudioMetadataCodec.AudioMetadataSnapshot? = null
     ): List<String> {
         val target = requireNotNull(TargetId.fromKey(input.targetFormat))
@@ -5846,6 +5880,7 @@ class ConversionService : Service() {
             pictureStreamIndex = audioMetadata?.pictureStreamIndex,
             flacBitDepth = audioMetadata?.flacStreamInfo?.let { AudioMetadataCodec.flacBitDepth(it) }
         ) { args ->
+            videoMetadata?.appendTo(args, target)
             audioMetadata?.let { addAudioMetadataArguments(args, it, includePicture = false) }
         }
     }
@@ -6096,15 +6131,17 @@ class ConversionService : Service() {
         progressEnd: Float = FFMPEG_MAX_PROGRESS_BEFORE_SAVE
     ): FfmpegRunResult = suspendCancellableCoroutine { continuation ->
         val resumed = AtomicBoolean(false)
+        val custom = input.customParameters != null
+        // Both the command and FFmpeg's input/output banners can contain GPS and other private tags.
+        val hideMetadata = custom || input.preserveMetadata
         Log.i(
             TAG,
             "Starting FFmpeg compatibility export category=${input.category} " +
                 "target=${input.targetFormat} displayName=${input.displayName} " +
                 "durationMs=$durationMs inputSource=$inputSourceLabel " +
-                if (input.customParameters == null) "command=${formatFfmpegArguments(arguments)}" else "custom=true"
+                if (hideMetadata) "command=<private>" else "command=${formatFfmpegArguments(arguments)}"
         )
 
-        val custom = input.customParameters != null
         val session = FFmpegSession.create(
             arguments.toTypedArray(),
             { session ->
@@ -6130,7 +6167,7 @@ class ConversionService : Service() {
                             FfmpegRunResult(success = false, cancelled = true)
                         }
                         else -> {
-                            val outputTail = if (custom) {
+                            val outputTail = if (hideMetadata) {
                                 // Keep only the native errors on this task, out of logcat and notifications.
                                 val errors = session.getAllLogs(FFMPEG_LOG_DRAIN_TIMEOUT_MS)
                                     .filter { it.level <= Level.AV_LOG_ERROR }
@@ -6146,14 +6183,14 @@ class ConversionService : Service() {
                                 "FFmpeg compatibility export failed category=${input.category} " +
                                     "target=${input.targetFormat} displayName=${input.displayName} " +
                                     "inputSource=$inputSourceLabel returnCode=$returnCode " +
-                                    if (input.customParameters == null) "outputTail=$outputTail" else "custom=true"
+                                    if (hideMetadata) "outputTail=<private>" else "outputTail=$outputTail"
                             )
                             FfmpegRunResult(
                                 success = false,
                                 cancelled = false,
                                 message = if (custom) localizedText(R.string.params_error_execution)
                                     else compatibilityFailureMessageFor(input, outputTail),
-                                outputTail = outputTail.takeUnless { custom },
+                                outputTail = outputTail.takeUnless { hideMetadata },
                                 diagnostic = outputTail.takeIf { custom && it.isNotBlank() }
                             )
                         }
@@ -6179,7 +6216,7 @@ class ConversionService : Service() {
                     )
                 }
             },
-            if (custom) LogRedirectionStrategy.NEVER_PRINT_LOGS else FFmpegKitConfig.getLogRedirectionStrategy()
+            if (hideMetadata) LogRedirectionStrategy.NEVER_PRINT_LOGS else FFmpegKitConfig.getLogRedirectionStrategy()
         )
         activeFfmpegSession = session
         FFmpegKitConfig.asyncFFmpegExecute(session)
@@ -7233,6 +7270,7 @@ class ConversionService : Service() {
                     ?: throw LocalizedFailure(localizedText(R.string.message_unsupported_output_format))
                 val outputDisplayName = outputDisplayNameOverride ?: outputNameFor(input, outputProfile.extension)
                 val tempFileSizeBytes = tempFile.length().takeIf { it >= 0L }
+                val modifiedMillis = sourceModifiedMillis(input)
                 val createdOutput = createOutput(
                     input,
                     outputDisplayName,
@@ -7240,7 +7278,7 @@ class ConversionService : Service() {
                 )
                 val createdOutputUri = createdOutput.uri
                 outputUri = createdOutputUri
-                copyFileToOutput(tempFile, createdOutputUri)
+                copyFileToOutput(tempFile, createdOutputUri, modifiedMillis)
                 finalizeOutput(createdOutput.isDefaultPublicDestination, createdOutputUri, outputProfile.mimeType)
                 val outputInfo = FileBasicInfoReader.read(
                     context = this,
@@ -7384,6 +7422,7 @@ class ConversionService : Service() {
             var outputFolder: OutputFolder? = null
             var outputSizeBytes = 0L
             try {
+                val modifiedMillis = sourceModifiedMillis(input)
                 val folder = createOutputFolder(input, folderName, outputProfile)
                 outputFolder = folder
                 tempFiles.forEachIndexed { index, tempFile ->
@@ -7397,7 +7436,7 @@ class ConversionService : Service() {
                         outputProfile = outputProfile
                     )
                     outputUris.add(createdOutputUri)
-                    copyFileToOutput(tempFile, createdOutputUri)
+                    copyFileToOutput(tempFile, createdOutputUri, modifiedMillis)
                     finalizeOutput(folder.isDefaultPublicDestination, createdOutputUri, outputProfile.mimeType)
                     tempFile.delete()
                 }
@@ -7792,17 +7831,18 @@ class ConversionService : Service() {
         ) ?: throw LocalizedFailure(localizedText(R.string.message_could_not_create_output_directory))
     }
 
-    private fun copyFileToOutput(source: File, outputUri: Uri) {
-        if (outputUri.scheme == URI_SCHEME_FILE) {
+    private fun sourceModifiedMillis(input: ConversionTaskInput): Long? =
+        if (input.preserveMetadata) MediaFileTimes.modifiedMillis(contentResolver, input.inputUri) else null
+
+    private fun copyFileToOutput(source: File, outputUri: Uri, modifiedMillis: Long? = null) {
+        val stream = if (outputUri.scheme == URI_SCHEME_FILE) {
             val path = outputUri.path ?: throw LocalizedFailure(localizedText(R.string.message_could_not_open_output_file))
-            copyFileToFile(source, File(path))
-            return
+            File(path).outputStream()
+        } else {
+            contentResolver.openOutputStream(outputUri, "w")
+                ?: throw LocalizedFailure(localizedText(R.string.message_could_not_open_output_file))
         }
-        copyFileToUri(source, outputUri)
-    }
-
-    private fun copyFileToUri(source: File, outputUri: Uri) {
-        contentResolver.openOutputStream(outputUri, "w")?.use { output ->
+        stream.use { output ->
             source.inputStream().use { input ->
                 val buffer = ByteArray(COPY_BUFFER_SIZE)
                 while (true) {
@@ -7814,23 +7854,7 @@ class ConversionService : Service() {
                     output.write(buffer, 0, read)
                 }
                 output.flush()
-            }
-        } ?: throw LocalizedFailure(localizedText(R.string.message_could_not_open_output_file))
-    }
-
-    private fun copyFileToFile(source: File, outputFile: File) {
-        outputFile.outputStream().use { output ->
-            source.inputStream().use { input ->
-                val buffer = ByteArray(COPY_BUFFER_SIZE)
-                while (true) {
-                    if (Thread.currentThread().isInterrupted || ConversionTaskStore.isCancelled()) {
-                        throw InterruptedException()
-                    }
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    output.write(buffer, 0, read)
-                }
-                output.flush()
+                MediaFileTimes.restore(output, modifiedMillis)
             }
         }
     }
