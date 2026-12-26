@@ -62,7 +62,8 @@
   HEIC/HEIF remains device-dependent because it relies on the platform decoder.
 - Verified metadata safety tool: images/videos
   can be inspected, and JPG/JPEG/JFIF metadata can be cleaned in place without
-  pixel re-encoding. Removed JPEG metadata segments are backed up in app-private
+  pixel re-encoding. A rotated photo keeps only its EXIF orientation tag, so it
+  is still shown upright. Removed JPEG metadata segments are backed up in app-private
   data and can be restored only for matching same-image imports. Metadata
   editing, spoofing presets, and video metadata cleanup remain intentionally
   unconnected.

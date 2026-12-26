@@ -15,9 +15,11 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
+import androidx.exifinterface.media.ExifInterface as Exif
 import org.zenconverter.app.conversion.FileBasicInfoReader
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -276,10 +278,13 @@ object MetadataPrivacyManager {
 
         try {
             copyUriToFile(context, inspection.uri, sourceCopy)
+            val segmentFiles = segmentFilesForBackup(backupDir, manifest)
             val strippedResult = rewriteJpegWithoutRemovableMetadata(
                 inputFile = sourceCopy,
                 outputFile = strippedCopy,
-                backupDirectory = null
+                backupDirectory = null,
+                // EXIF from the backup comes back with its own orientation.
+                keepOrientation = segmentFiles.none { holdsExif(it) }
             )
             if (!strippedResult.validJpeg) {
                 throw MetadataOperationException(MetadataStatusMessage(MetadataMessageKey.InvalidJpeg))
@@ -288,7 +293,6 @@ object MetadataPrivacyManager {
                 throw MetadataOperationException(MetadataStatusMessage(MetadataMessageKey.BackupDoesNotMatch))
             }
 
-            val segmentFiles = segmentFilesForBackup(backupDir, manifest)
             if (segmentFiles.isEmpty()) {
                 throw MetadataOperationException(MetadataStatusMessage(MetadataMessageKey.BackupMissing))
             }
@@ -488,19 +492,21 @@ object MetadataPrivacyManager {
     private fun rewriteJpegWithoutRemovableMetadata(
         inputFile: File,
         outputFile: File?,
-        backupDirectory: File?
+        backupDirectory: File?,
+        keepOrientation: Boolean = true
     ): JpegRewriteResult {
         return FileInputStream(inputFile).use { input ->
             outputFile?.outputStream()?.use { output ->
-                rewriteJpegWithoutRemovableMetadata(input, output, backupDirectory)
-            } ?: rewriteJpegWithoutRemovableMetadata(input, null, backupDirectory)
+                rewriteJpegWithoutRemovableMetadata(input, output, backupDirectory, keepOrientation)
+            } ?: rewriteJpegWithoutRemovableMetadata(input, null, backupDirectory, keepOrientation)
         }
     }
 
     private fun rewriteJpegWithoutRemovableMetadata(
         input: InputStream,
         output: OutputStream?,
-        backupDirectory: File?
+        backupDirectory: File?,
+        keepOrientation: Boolean = true
     ): JpegRewriteResult {
         val bufferedInput = BufferedInputStream(input)
         val bufferedOutput = output?.let { BufferedOutputStream(it) }
@@ -509,6 +515,7 @@ object MetadataPrivacyManager {
         var removedBytes = 0L
         val kinds = linkedSetOf<JpegMetadataSegmentKind>()
         var backupIndex = 0
+        var orientationFound = false
 
         fun keep(bytes: ByteArray) {
             digest.update(bytes)
@@ -574,6 +581,18 @@ object MetadataPrivacyManager {
             payload.copyInto(rawSegment, destinationOffset = 4)
 
             val kind = removableKind(marker, payload)
+            val orientationSegment = if (kind == JpegMetadataSegmentKind.Exif && !orientationFound) {
+                orientationOnlySegment(payload)
+            } else {
+                null
+            }
+            if (orientationSegment != null) {
+                orientationFound = true
+                // Left out of the hash, so that a backup matches the photo with and without it.
+                if (keepOrientation) bufferedOutput?.write(orientationSegment)
+            }
+            if (rawSegment.contentEquals(orientationSegment)) continue
+
             if (kind != null) {
                 removedCount++
                 removedBytes += rawSegment.size.toLong()
@@ -1061,6 +1080,34 @@ object MetadataPrivacyManager {
             JPEG_MARKER_COM -> JpegMetadataSegmentKind.Comment
             else -> null
         }
+    }
+
+    /**
+     * Viewers rotate the pixels by the EXIF orientation, so a rotated photo still needs that
+     * one tag after cleaning. Returns an EXIF segment that holds nothing else, or null when
+     * the photo is not rotated.
+     */
+    private fun orientationOnlySegment(exifPayload: ByteArray): ByteArray? {
+        val orientation = runCatching {
+            Exif(ByteArrayInputStream(exifPayload), Exif.STREAM_TYPE_EXIF_DATA_ONLY)
+                .getAttributeInt(Exif.TAG_ORIENTATION, Exif.ORIENTATION_NORMAL)
+        }.getOrDefault(Exif.ORIENTATION_NORMAL)
+        if (orientation !in Exif.ORIENTATION_FLIP_HORIZONTAL..Exif.ORIENTATION_ROTATE_270) return null
+        return byteArrayOf(
+            JPEG_MARKER_PREFIX.toByte(), JPEG_MARKER_APP1.toByte(), 0, 34,
+            'E'.code.toByte(), 'x'.code.toByte(), 'i'.code.toByte(), 'f'.code.toByte(), 0, 0,
+            // Big-endian TIFF header, the first IFD follows at offset 8.
+            'M'.code.toByte(), 'M'.code.toByte(), 0, 42, 0, 0, 0, 8,
+            // One entry: tag 0x0112 (orientation), type SHORT, count 1. No further IFD.
+            0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation.toByte(), 0, 0,
+            0, 0, 0, 0
+        )
+    }
+
+    private fun holdsExif(segmentFile: File): Boolean {
+        val segment = segmentFile.readBytes()
+        val marker = segment[1].toInt() and 0xFF
+        return removableKind(marker, segment.copyOfRange(4, segment.size)) == JpegMetadataSegmentKind.Exif
     }
 
     private fun isStandaloneMarker(marker: Int): Boolean {
