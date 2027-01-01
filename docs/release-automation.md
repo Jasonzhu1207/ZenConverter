@@ -90,7 +90,7 @@ The CI job verifies that the recorded self-built FFmpegKitNext AAR is already
 present under `app/libs` and that its SHA-256 is:
 
 ```text
-d1f2512e806ac3ff99b2f4c3d2e36fcca8c5c0eec548d84da81cf94d054cf406
+5884e3f78a0f66c20a59f53e53c740c41e31b0e0c0361a4cd0609d15878b5e37
 ```
 
 It does not download FFmpegKit binaries from third-party forks. The recorded AAR

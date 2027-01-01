@@ -101,7 +101,7 @@ ffmpeg -hide_banner -i {input} -vn -af volumedetect -f null -
   failed command with different settings. Progress estimates can be
   approximate for complex graphs. Video `reverse` retains the duration and
   buffer checks.
-- The bundled arm64 FFmpegKitNext 7.1.0 build decides codec, filter and muxer
+- The bundled arm64 FFmpegKitNext 9.1.0 build decides codec, filter and muxer
   availability. For example, `-c:v libaom-av1` reaches FFmpeg but this binary
   has no AV1 encoder. A native failure shows the FFmpeg diagnostic on the task.
 - This is an in-process file converter. It does not run shell programs, expand

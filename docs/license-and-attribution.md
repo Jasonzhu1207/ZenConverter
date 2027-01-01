@@ -96,15 +96,16 @@ Transitive dependencies required by the PDFBox-Android POM are also local JARs:
 ## Current FFmpeg Dependency
 
 - Dependency: Gradle requires the local self-built AAR
-  `app/libs/ffmpeg-kit-next-7.1.0.aar`.
+  `app/libs/ffmpeg-kit-next-9.1.0.aar`.
 - No Maven fallback is configured for FFmpegKit. In particular, release builds
   must not download binaries from `ffmpegkit-maintained/ffmpeg`.
 - Package type: Android AAR.
 - Upstream source: `https://github.com/arthenica/ffmpeg-kit-next`.
-- Upstream tag: `v7.1.0`.
-- Source commit: `1e64a8cdda1b045b014c0a54e9d395929c7b6ccc`.
+- Upstream tag: `v9.1.0` (FFmpeg `n9.1`).
+- Source commit: `6eb6061ca3b4c7b1d20402709f58a65679b0925a`.
 - License files packaged in the AAR:
-  - FFmpegKitNext main license: GNU Lesser General Public License v3.0.
+  - FFmpegKitNext main license (`res/raw/license.txt`): GNU General Public License v3.0.
+  - dav1d license file (`res/raw/license_dav1d.txt`): BSD 2-Clause License (VideoLAN and dav1d authors).
   - LAME license file: GNU Library General Public License v2.
   - libiconv license file packaged by the build: GNU General Public License v3.0.
   - libvpx license file.
@@ -127,18 +128,17 @@ Transitive dependencies required by the PDFBox-Android POM are also local JARs:
 
 Build record for the selected binary:
 
-- Replacement inspected: July 17, 2026.
-- Build command: not recorded in this repository yet. Record the exact command,
-  package flags, and source revision before a tagged release.
-- Packaged external license files observed in the AAR: `lame`, `libiconv`,
-  `libvpx`, `opus`, `x264`, `x265`, and `cpu_features`.
+- Built on: January 1, 2027 (Android NDK `27.3.13750724`, API level 24).
+- Build command: `./android.sh --arch=arm64-v8a --api-level=24 --enable-gpl --enable-lib-lame --enable-lib-libiconv --enable-lib-libvpx --enable-lib-x264 --enable-lib-x265 --enable-lib-opus --enable-lib-dav1d`.
+- Packaged external license files observed in the AAR: `dav1d`, `lame`,
+  `libiconv`, `libvpx`, `opus`, `x264`, `x265`, and `cpu_features`.
 - Build targets included: `arm64-v8a`.
 - Android ABIs included in the AAR: `arm64-v8a`.
 - Android ABIs packaged in the app: `arm64-v8a` only, via Gradle `abiFilters`.
-- AAR file name: `ffmpeg-kit-next-7.1.0.aar`.
-- AAR size: `12,323,954` bytes.
+- AAR file name: `ffmpeg-kit-next-9.1.0.aar`.
+- AAR size: `13,246,565` bytes.
 - AAR SHA-256:
-  `d1f2512e806ac3ff99b2f4c3d2e36fcca8c5c0eec548d84da81cf94d054cf406`.
+  `5884e3f78a0f66c20a59f53e53c740c41e31b0e0c0361a4cd0609d15878b5e37`.
 - Verification evidence:
   - AAR contains `classes.jar`.
   - AAR contains `jni/arm64-v8a` native libraries.

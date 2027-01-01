@@ -45,15 +45,15 @@ FFmpegKit local core: `app/build.gradle.kts` requires the self-built local AAR
 below. There is no Maven fallback for FFmpegKit, and release CI verifies the
 recorded SHA-256 instead of downloading a prebuilt third-party fork artifact.
 
-- `app/libs/ffmpeg-kit-next-7.1.0.aar`
+- `app/libs/ffmpeg-kit-next-9.1.0.aar`
   - source: `https://github.com/arthenica/ffmpeg-kit-next`
-  - tag: `v7.1.0`
-  - commit: `1e64a8cdda1b045b014c0a54e9d395929c7b6ccc`
-  - build command: replacement build command must be recorded before a tagged release
-  - SHA-256: `d1f2512e806ac3ff99b2f4c3d2e36fcca8c5c0eec548d84da81cf94d054cf406`
+  - tag: `v9.1.0` (FFmpeg `n9.1`)
+  - commit: `6eb6061ca3b4c7b1d20402709f58a65679b0925a`
+  - build command: `./android.sh --arch=arm64-v8a --api-level=24 --enable-gpl --enable-lib-lame --enable-lib-libiconv --enable-lib-libvpx --enable-lib-x264 --enable-lib-x265 --enable-lib-opus --enable-lib-dav1d` (NDK `27.3.13750724`)
+  - SHA-256: `5884e3f78a0f66c20a59f53e53c740c41e31b0e0c0361a4cd0609d15878b5e37`
   - ABI: `arm64-v8a`
-  - packaged license files include LAME, libiconv, libvpx, Opus, x264, x265,
-    and cpu-features notices
+  - packaged license files include dav1d (BSD-2-Clause), LAME, libiconv,
+    libvpx, Opus, x264, x265, and cpu-features notices
 
 The published APK is arm64-only to keep size down and match the Office2PDF
 native library.

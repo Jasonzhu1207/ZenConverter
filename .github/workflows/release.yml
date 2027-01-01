@@ -35,8 +35,8 @@ jobs:
     env:
       APP_NAME: ZenConverter
       PRE_RELEASE_TAG: pre-release
-      FFMPEG_AAR: app/libs/ffmpeg-kit-next-7.1.0.aar
-      FFMPEG_AAR_SHA256: d1f2512e806ac3ff99b2f4c3d2e36fcca8c5c0eec548d84da81cf94d054cf406
+      FFMPEG_AAR: app/libs/ffmpeg-kit-next-9.1.0.aar
+      FFMPEG_AAR_SHA256: 5884e3f78a0f66c20a59f53e53c740c41e31b0e0c0361a4cd0609d15878b5e37
 
     steps:
       - name: Check out repository
@@ -66,7 +66,7 @@ jobs:
           set -euo pipefail
           if [ ! -f "$FFMPEG_AAR" ]; then
             echo "::error::Missing self-built FFmpegKitNext AAR: $FFMPEG_AAR"
-            echo "::error::Build arthenica/ffmpeg-kit-next v7.1.0 with the recorded flags and provide this AAR before release."
+            echo "::error::Build arthenica/ffmpeg-kit-next v9.1.0 with the recorded flags and provide this AAR before release."
             exit 1
           fi
           actual_sha256="$(sha256sum "$FFMPEG_AAR" | awk '{ print $1 }')"
