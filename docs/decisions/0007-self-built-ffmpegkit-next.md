@@ -53,7 +53,7 @@ download `ffmpegkit-maintained/ffmpeg` assets as a fallback.
   before Gradle builds.
 - The current AAR includes `arm64-v8a` only; 32-bit ARM and emulator/x86
   support remain out of scope.
-- The AAR packages LGPLv3 plus GPL-family and codec license texts including
+- The AAR packages GPLv3 plus GPL-family and codec license texts including
   dav1d (BSD-2-Clause), LAME, libiconv, libvpx, Opus, x264, x265, and Apache-2.0 cpu-features. This
   is compatible with the project's `AGPL-3.0-or-later` license, but must be
   revisited before any non-GPL-family distribution.

@@ -104,7 +104,7 @@ Transitive dependencies required by the PDFBox-Android POM are also local JARs:
 - Upstream tag: `v9.1.0` (FFmpeg `n9.1`).
 - Source commit: `6eb6061ca3b4c7b1d20402709f58a65679b0925a`.
 - License files packaged in the AAR:
-  - FFmpegKitNext main license: GNU Lesser General Public License v3.0.
+  - FFmpegKitNext main license (`res/raw/license.txt`): GNU General Public License v3.0.
   - dav1d license file (`res/raw/license_dav1d.txt`): BSD 2-Clause License (VideoLAN and dav1d authors).
   - LAME license file: GNU Library General Public License v2.
   - libiconv license file packaged by the build: GNU General Public License v3.0.
