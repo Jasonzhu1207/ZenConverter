@@ -27,22 +27,20 @@ third-party FFmpegKit Maven coordinate.
 Recorded source and build:
 
 - Source repo: `https://github.com/arthenica/ffmpeg-kit-next`.
-- Tag: `v7.1.0`.
-- Commit: `1e64a8cdda1b045b014c0a54e9d395929c7b6ccc`.
-- Replacement inspected on July 17, 2026. The exact replacement build host,
-  command, package flags, and source revision must be recorded before a tagged
-  release.
+- Tag: `v9.1.0` (FFmpeg `n9.1`).
+- Commit: `6eb6061ca3b4c7b1d20402709f58a65679b0925a`.
+- Build toolchain: Android NDK `27.3.13750724` (r27d), Android API level 24, JDK 21 on Debian 13 x86_64.
+- Build command: `./android.sh --arch=arm64-v8a --api-level=24 --enable-gpl --enable-lib-lame --enable-lib-libiconv --enable-lib-libvpx --enable-lib-x264 --enable-lib-x265 --enable-lib-opus --enable-lib-dav1d`.
 - Output AAR:
-  `app/libs/ffmpeg-kit-next-7.1.0.aar`.
+  `app/libs/ffmpeg-kit-next-9.1.0.aar`.
 - SHA-256:
-  `d1f2512e806ac3ff99b2f4c3d2e36fcca8c5c0eec548d84da81cf94d054cf406`.
+  `5884e3f78a0f66c20a59f53e53c740c41e31b0e0c0361a4cd0609d15878b5e37`.
 - Build targets: `arm64-v8a`.
 - Android ABIs: `arm64-v8a`.
 - FFmpegKit package namespace remains `com.arthenica.ffmpegkit`.
-- Replacement note: the July 17, 2026 AAR was inspected locally and contains
-  `classes.jar`, only `jni/arm64-v8a` native libraries, and packaged notices
-  for LAME, libiconv, libvpx, Opus, x264, x265, and cpu-features. Its exact
-  rebuild command still needs to be recorded before a tagged release.
+- Package note: the `v9.1.0` AAR contains `classes.jar`, only `jni/arm64-v8a`
+  16 KB-aligned native libraries, and packaged notices for dav1d (BSD-2-Clause),
+  LAME, libiconv, libvpx, Opus, x264, x265, and cpu-features.
 
 Gradle must fail if the recorded AAR is missing. The release workflow must not
 download `ffmpegkit-maintained/ffmpeg` assets as a fallback.
@@ -56,7 +54,7 @@ download `ffmpegkit-maintained/ffmpeg` assets as a fallback.
 - The current AAR includes `arm64-v8a` only; 32-bit ARM and emulator/x86
   support remain out of scope.
 - The AAR packages LGPLv3 plus GPL-family and codec license texts including
-  LAME, libiconv, libvpx, Opus, x264, x265, and Apache-2.0 cpu-features. This
+  dav1d (BSD-2-Clause), LAME, libiconv, libvpx, Opus, x264, x265, and Apache-2.0 cpu-features. This
   is compatible with the project's `AGPL-3.0-or-later` license, but must be
   revisited before any non-GPL-family distribution.
 - Broader codec support should be added by another recorded self-build, not by

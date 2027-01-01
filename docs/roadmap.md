@@ -25,9 +25,9 @@
 
 ## Milestone 3: FFmpeg Compatibility
 
-- The self-built `arthenica/ffmpeg-kit-next` `v7.1.0` AAR is connected and
-  verified on `arm64-v8a` devices. Its exact rebuild flags remain a release
-  provenance item before a future binary replacement.
+- The self-built `arthenica/ffmpeg-kit-next` `v9.1.0` AAR (with `libdav1d`
+  software AV1 decoding) is built for `arm64-v8a` with recorded flags and
+  SHA-256 provenance.
 - Verified video re-encode: MP4/MKV/MOV/WEBM/AVI/3GP/3GPP/TS/MTS inputs can
   produce MP4/MKV/MOV outputs through FFmpeg, including MP4-to-MP4. Visible
   video and audio controls apply to the real re-encode path.

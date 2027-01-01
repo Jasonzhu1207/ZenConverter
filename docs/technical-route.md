@@ -61,7 +61,7 @@ Goal: add flexible media conversion with one predictable audio/video engine.
 Success: FFmpeg jobs run from Kotlin, report progress, and do not require
 duplicating normal local files into cache.
 
-Current FFmpeg path: a self-built `arthenica/ffmpeg-kit-next` `v7.1.0` AAR
+Current FFmpeg path: a self-built `arthenica/ffmpeg-kit-next` `v9.1.0` AAR
 handles MP4/MKV/MOV video re-encode, video-to-GIF output, video-file audio
 extraction, and MP3/M4A/WAV/FLAC/WMA/OPUS audio targets through FFmpeg
 arguments. MP3, Opus, and FLAC audio targets now take a bounded metadata

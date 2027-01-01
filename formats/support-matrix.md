@@ -142,13 +142,12 @@ as supported until it has a tested path, sample files, and failure behavior.
 ### Default options and engine
 
 - The FFmpeg path uses the local self-built
-  `app/libs/ffmpeg-kit-next-7.1.0.aar`, built from
-  `arthenica/ffmpeg-kit-next` tag `v7.1.0`, commit
-  `1e64a8cdda1b045b014c0a54e9d395929c7b6ccc`, with SHA-256
-  `d1f2512e806ac3ff99b2f4c3d2e36fcca8c5c0eec548d84da81cf94d054cf406`.
-  The AAR contains only `arm64-v8a` native libraries. The exact rebuild command
-  for this replacement binary still needs to be recorded before a tagged
-  release.
+  `app/libs/ffmpeg-kit-next-9.1.0.aar`, built from
+  `arthenica/ffmpeg-kit-next` tag `v9.1.0` (FFmpeg `n9.1`), commit
+  `6eb6061ca3b4c7b1d20402709f58a65679b0925a`, with SHA-256
+  `5884e3f78a0f66c20a59f53e53c740c41e31b0e0c0361a4cd0609d15878b5e37`.
+  The AAR contains only `arm64-v8a` native libraries (including `libdav1d`
+  software AV1 decoding).
 - Default video compatibility output re-encodes the selected streams with
   `-map 0:v:0 -map 0:a:0? -sn -dn -c:v libx264|libx265|libvpx-vp9|libvpx -c:a aac|libopus`.
   MP4 output writes `-f mp4` plus `+faststart`; MKV output writes
